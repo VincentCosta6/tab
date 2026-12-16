@@ -1,3 +1,4 @@
+import { SidebarContent } from "../shell/Sidebar";
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { keys } from "../../lib/query";
@@ -122,18 +123,20 @@ export function SettingsTab() {
   const Page = page.component;
   return (
     <div className="settings">
-      <nav className="settings-nav" aria-label="Settings">
-        <h1 className="settings-title">Settings</h1>
-        {pages.map((p) => (
-          <button key={p.id} className={cx("settings-nav-item", p.id === page.id && "active")} aria-current={p.id === page.id ? "page" : undefined} onClick={() => setPageId(p.id)}>
-            <Icon name={p.icon} size={15} />
-            <span>{p.label}</span>
-            {changed(p) && <span className="settings-nav-dot" title="Unsaved changes" />}
-            {p.id === "updates" && updates.length > 0 && <span className="settings-nav-badge" title={`${updates.join(" and ")} available`}>{updates.length}</span>}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-body">
+      <SidebarContent>
+        <nav className="settings-nav" aria-label="Settings">
+          <h1 className="settings-title">Settings</h1>
+          {pages.map((p) => (
+            <button key={p.id} className={cx("settings-nav-item", p.id === page.id && "active")} aria-current={p.id === page.id ? "page" : undefined} onClick={() => setPageId(p.id)}>
+              <Icon name={p.icon} size={15} />
+              <span>{p.label}</span>
+              {changed(p) && <span className="settings-nav-dot" title="Unsaved changes" />}
+              {p.id === "updates" && updates.length > 0 && <span className="settings-nav-badge" title={`${updates.join(" and ")} available`}>{updates.length}</span>}
+            </button>
+          ))}
+        </nav>
+      </SidebarContent>
+      <div className="settings-body" key={page.id}>
         <div className="settings-page">
           <DraftContext.Provider value={ctx}>
             <Page />

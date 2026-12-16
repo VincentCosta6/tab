@@ -1,3 +1,4 @@
+import { editing, modalOpen } from "../../design/keyboard";
 import { useEffect, useRef } from "react";
 
 function minutesUntilHour(hour: number, days: number) {
@@ -18,17 +19,19 @@ export function SnoozeMenu({ onPick, onClose, style }: { onPick: (minutes: numbe
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || modalOpen()) return;
+      if (e.key === "Escape") return onClose();
+      if (editing(e.target)) return;
       const opt = snoozeOptions.find((o) => o.key === e.key);
       if (opt) (e.preventDefault(), e.stopPropagation(), onPick(opt.minutes()));
-      if (e.key === "Escape") onClose();
     };
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
-    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
     return () => {
-      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
     };
   }, [onPick, onClose]);

@@ -85,11 +85,11 @@ export function useMarkSeen(itemId: string | null, a: AgentActivity | undefined)
 // --- Context statuses -----------------------------------------------------
 
 /** Where each item's Context stands, for the given items, kept fresh. */
-export function useContextStatus(ids: string[]): Map<string, ContextStatus[]> {
+export function useContextStatus(ids: string[], { readOnly = false } = {}): Map<string, ContextStatus[]> {
   const sorted = [...ids].sort();
   const { data } = useQuery({
-    queryKey: keys.contextStatus(sorted),
-    queryFn: () => api.contextStatus(sorted),
+    queryKey: readOnly ? [...keys.contextStatus(sorted), "read-only"] : keys.contextStatus(sorted),
+    queryFn: () => api.contextStatus(sorted, readOnly),
     enabled: sorted.length > 0,
     staleTime: 30_000,
     refetchInterval: 60_000,

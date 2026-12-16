@@ -79,9 +79,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="onboarding-backdrop">
-      <div className="onboarding">
-        <ol className="onboarding-steps">
+    <div className="onboarding-backdrop" data-tauri-drag-region>
+      <div className="onboarding" role="dialog" aria-modal="true" aria-label="Set up tab">
+        <ol className="onboarding-steps" data-tauri-drag-region>
           {steps.map((s, i) => (
             <li key={s} className={cx(i === step && "active", i < step && "done")}>
               <span>{i < step ? <Icon name="check" size={11} /> : i + 1}</span> {s}

@@ -23,12 +23,12 @@ export function Factory({ workflows, onOpen }: { workflows: Workflow[]; onOpen: 
   const needLook = f?.workflows.filter((w) => w.health === "failing" || w.health === "degraded").length ?? 0;
   return (
     <section className="wf-main ins-factory">
-      <header className="wf-bar">
+      <header className="wf-bar" data-tauri-drag-region>
         <h2 className="wf-allruns-title">Factory</h2>
         <span className="subtle ins-bar-note" title={f?.detail_from ? "Runs are kept for 30 days; older days come from daily totals (UTC days). Counts and spend are exact." : undefined}>
-          How every workflow ran, in the last {f ? windowName(f.days) : "…"}{f?.detail_from ? " · older days from daily totals" : ""}
+          Last {f ? windowName(f.days) : "…"}{f?.detail_from ? " · older days from daily totals" : ""}
         </span>
-        <span className="wf-bar-spacer" />
+        <span className="wf-bar-spacer" data-tauri-drag-region />
         <WindowPicker />
       </header>
       <div className="ins-scroll">
@@ -42,7 +42,7 @@ export function Factory({ workflows, onOpen }: { workflows: Workflow[]; onOpen: 
               <span className={cx("subtle", needLook > 0 && "text-warning")}>
                 {needLook ? `${plural(needLook, "needs a look", "need a look")}, worst first` : f.workflows.length ? "Everything with enough runs is healthy" : ""}
               </span>
-              <span className="wf-bar-spacer" />
+              <span className="wf-bar-spacer" data-tauri-drag-region />
             </div>
             {!f.workflows.length && <p className="subtle wf-pad">No workflows yet. Build one and its runs show up here.</p>}
             <div className="ins-grid">

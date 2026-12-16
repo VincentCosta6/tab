@@ -37,6 +37,8 @@ mod browser_logins;
 mod bundle_update;
 mod cloud_runner;
 mod dev;
+#[cfg(target_os = "macos")]
+mod menu;
 mod remote_mcp;
 mod updates;
 mod vault;
@@ -1225,16 +1227,13 @@ async fn project_repo_delete(
     Ok(())
 }
 
-/// The project's recent items, open ones first.
+/// All outstanding project items and the most recent completed ones.
 #[tauri::command]
 async fn project_items(
     state: State<'_, AppState>,
     project_id: String,
 ) -> CmdResult<Vec<QueueItem>> {
-    state
-        .store
-        .project_items(&project_id, None, 50)
-        .map_err(err)
+    state.store.project_queue(&project_id).map_err(err)
 }
 
 #[tauri::command]
@@ -2851,6 +2850,16 @@ async fn workflow_activity(
     workflow::items::statuses(&state.store, &pending, Utc::now()).map_err(err)
 }
 
+/// Project history with the same live approval and agent state as the queue.
+#[tauri::command]
+async fn project_workflow_runs(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<workflow::items::ProjectRun>> {
+    let pending = |id: &str| !state.hub.pending_approvals(id).is_empty();
+    workflow::items::project_runs(&state.store, &project_id, &pending, Utc::now()).map_err(err)
+}
+
 /// An item's workflow runs, newest first, with what each links to.
 #[tauri::command]
 async fn item_workflow_runs(
@@ -3095,6 +3104,7 @@ async fn done_guards(
 async fn context_status(
     state: State<'_, AppState>,
     ids: Vec<String>,
+    read_only: Option<bool>,
 ) -> CmdResult<std::collections::HashMap<String, Vec<tab_core::model::ContextStatus>>> {
     let guard = state.engine.read().await;
     let Some(e) = guard.as_ref() else {
@@ -3102,8 +3112,11 @@ async fn context_status(
     };
     let statuses = e.context_statuses(&ids).await;
     drop(guard);
-    // New PRs get autofix when the person's last choice was on.
-    tauri::async_runtime::spawn(autofix::adopt(state.core.clone(), statuses.clone()));
+    // A project overview reads the whole project, including tasks the person
+    // hasn't started. Only the existing queue and task views adopt new PRs.
+    if !read_only.unwrap_or(false) {
+        tauri::async_runtime::spawn(autofix::adopt(state.core.clone(), statuses.clone()));
+    }
     Ok(statuses)
 }
 
@@ -3669,6 +3682,10 @@ pub fn run() {
         .manage(updates::PendingUpdate::default())
         .setup(|app| {
             agent_browser::init(app.handle());
+            #[cfg(target_os = "macos")]
+            if let Err(error) = menu::install(app) {
+                tracing::warn!(%error, "couldn't add tab actions to the system menu");
+            }
             // On Windows tab draws its own title bar, window buttons and
             // all (see AppHeader); macOS keeps its traffic lights over it.
             #[cfg(target_os = "windows")]
@@ -4173,6 +4190,7 @@ pub fn run() {
             workflow_run,
             workflow_activity,
             item_workflow_runs,
+            project_workflow_runs,
             workflow_run_view,
             workflow_run_answer,
             workflow_rerun,

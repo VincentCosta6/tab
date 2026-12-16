@@ -1,7 +1,8 @@
-import { createPortal, flushSync } from "react-dom";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { editing, modalOpen } from "../../design/keyboard";
+import { flushSync } from "react-dom";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, EmptyState, Kbd, TextInput, cx } from "../../design/components";
+import { Badge, Button, EmptyState, TextInput, cx } from "../../design/components";
 import { Brand, SourceGlyph, hasBrand } from "../../design/brands";
 import { FlapTitle } from "../../design/FlapTitle";
 import { Icon } from "../../design/icons";
@@ -19,7 +20,7 @@ import { ItemPane } from "./ItemPane";
 import { NewChat } from "./NewChat";
 import { ProjectDot, ProjectPicker, useRememberedProject } from "./Projects";
 import { SuggestionChip } from "./Routing";
-import { useHeaderSlot } from "../shell/AppHeader";
+import { SidebarContent, WorkAction } from "../shell/Sidebar";
 import { SnoozeMenu, snoozeOptions } from "./SnoozeMenu";
 import { ScoreBreakdown } from "./ScoreBreakdown";
 import { api } from "../../lib/api";
@@ -42,11 +43,7 @@ const appIcon = (icon: string) => (hasBrand(icon) ? <Brand name={icon} size={12}
 type Leaving = "done" | "away";
 /** A row animating out, kept drawn after the optimistic update drops it from the list. */
 type Ghost = { kind: Leaving; item: QueueItem; after: string | null; inProgress: boolean; quiet: boolean };
-const WIDTH_KEY = "tab.queueWidth";
 const OPEN_FOLLOWUPS_KEY = "tab.openFollowups";
-const DEFAULT_LIST_WIDTH = 420;
-const clampWidth = (w: number) => Math.round(Math.min(Math.max(w, 300), Math.max(320, window.innerWidth - 560)));
-
 /** Queue rows drawn at a time. */
 const PAGE = 150;
 
@@ -60,48 +57,25 @@ export function WorkTab() {
   // "All projects" (null) or one project; remembered across launches.
   const [project, setProject] = useRememberedProject("tab.queueProject");
   const items = useMemo(() => (project ? all.filter((i) => i.project_id === project) : all), [all, project]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const action = useContext(WorkAction);
+  const [selected, setSelected] = useState<string | null>(action?.type === "new" ? NEW : null);
   // Rows animating out after Done, Snooze or Reopen: still drawn, no longer selectable.
   const [leaving, setLeaving] = useState<ReadonlyMap<string, Ghost>>(() => new Map());
   // The item that opened because the one before it was closed; it rises in.
   const [arrived, setArrived] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const headerSlot = useHeaderSlot();
-  const [listWidth, setListWidth] = useState(() => {
-    try {
-      return clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_LIST_WIDTH);
-    } catch {
-      return DEFAULT_LIST_WIDTH;
+  useEffect(() => {
+    if (!action) return;
+    if (action.type === "search") {
+      setSearchOpen(true);
+      searchRef.current?.focus();
+    } else {
+      setSelected(NEW);
+      document.querySelector<HTMLTextAreaElement>(".work-pane .new-chat textarea")?.focus();
     }
-  });
-  const saveWidth = (w: number) => {
-    setListWidth(clampWidth(w));
-    try {
-      localStorage.setItem(WIDTH_KEY, String(clampWidth(w)));
-    } catch {
-      /* private mode: the width just isn't remembered */
-    }
-  };
-  const startResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const x0 = e.clientX;
-    const w0 = listWidth;
-    let w = w0;
-    const move = (ev: MouseEvent) => {
-      w = clampWidth(w0 + ev.clientX - x0);
-      setListWidth(w);
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      document.body.classList.remove("resizing");
-      saveWidth(w);
-    };
-    document.body.classList.add("resizing");
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  };
+    action.handled();
+  }, [action]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
@@ -260,7 +234,7 @@ export function WorkTab() {
     return () => window.removeEventListener("tab:open-item", open);
   }, [qc]);
   useEffect(() => {
-    if (!selected && (shown.length || live.length)) setSelected(shown[0] ?? live[0].id);
+    if (!selected && (shown.length || live.length)) setSelected((current) => current ?? shown[0] ?? live[0].id);
   }, [live, shown, selected]);
 
   const move = useCallback(
@@ -369,13 +343,13 @@ export function WorkTab() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target as HTMLElement)?.isContentEditable;
+      const typing = editing(e.target);
       // Unless the box has a use for it (the composer's Esc Esc).
       if (e.key === "Escape" && typing && !e.defaultPrevented) (e.target as HTMLElement).blur();
-      if (typing || e.metaKey || e.ctrlKey) return;
+      if (typing || document.querySelector(".rv-takeover") || e.metaKey || e.ctrlKey || e.defaultPrevented || e.altKey || e.isComposing ||
+          modalOpen() || document.querySelector('[role="menu"]')) return;
       if (e.key === "j" || e.key === "ArrowDown") (e.preventDefault(), move(1));
       if (e.key === "k" || e.key === "ArrowUp") (e.preventDefault(), move(-1));
-      if (e.key === "/") (e.preventDefault(), setSearchOpen(true), searchRef.current?.focus());
       if (e.key === "n") (e.preventDefault(), setSelected(NEW));
     };
     window.addEventListener("keydown", onKey);
@@ -432,12 +406,20 @@ export function WorkTab() {
   const searching = searchOpen || !!query;
   const sourceApp = apps.find((a) => a.id === app);
   const toolbar = (
-    <div className="queue-bar" style={headerSlot ? { width: listWidth } : undefined} data-tauri-drag-region>
+    <div className="queue-bar">
       {searching ? (
         <span className="queue-search">
-          <TextInput ref={searchRef} icon="search" autoFocus placeholder="Search everything" value={query} onChange={(e) => setQuery(e.target.value)}
+          <TextInput ref={searchRef} icon="search" autoFocus aria-label="Search queue" placeholder="Search queue" value={query} onChange={(e) => setQuery(e.target.value)}
             onBlur={() => !query && setSearchOpen(false)}
-            onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearchOpen(false))} />
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape") { setQuery(""); setSearchOpen(false); }
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                move(e.key === "ArrowDown" ? 1 : -1);
+              }
+              if (e.key === "Enter" && selected) document.getElementById(`row-${selected}`)?.click();
+            }} />
           <button className="icon-btn" title="Close search" aria-label="Close search" onMouseDown={(e) => e.preventDefault()} onClick={() => (setQuery(""), setSearchOpen(false))}>
             <Icon name="x" size={13} />
           </button>
@@ -455,7 +437,7 @@ export function WorkTab() {
               ...apps.filter((a) => counts[a.id]).map((a) => ({ value: a.id, label: a.label, icon: appIcon(a.icon), count: counts[a.id] })),
             ]}
           />
-          <span className="queue-bar-gap" data-tauri-drag-region />
+          <span className="queue-bar-gap" />
           <button className="icon-btn" title="Search  /" aria-label="Search" onClick={() => setSearchOpen(true)}>
             <Icon name="search" size={14} />
           </button>
@@ -469,43 +451,41 @@ export function WorkTab() {
         onChange={(v) => v && setView(v)}
         options={(Object.keys(viewLabel) as ItemState[]).map((v) => ({ value: v, label: viewLabel[v] }))}
       />
-      <button className={cx("queue-new", selected === NEW && "active")} title="New chat" onClick={() => setSelected(NEW)}>
-        <Icon name="plus" size={13} />
-        <span>New</span>
-        <Kbd>N</Kbd>
-      </button>
     </div>
   );
 
   return (
-    <div className="work" style={{ gridTemplateColumns: `${listWidth}px 1fr` }}>
-      <section className="queue">
-        <div className="queue-resize" onMouseDown={startResize} onDoubleClick={() => saveWidth(DEFAULT_LIST_WIDTH)} title="Drag to resize. Double-click to reset." />
-        {/* The toolbar sits in the window's title bar, above the queue, when
-            the header has room for it (see AppHeader's lead slot). */}
-        {headerSlot ? createPortal(toolbar, headerSlot) : <div className="queue-top">{toolbar}</div>}
-        <div className="queue-list" role="listbox" aria-label="Work queue">
-          {!drawn.length && (
-            <EmptyState icon={query ? "search" : "check"} title={query ? "No matches" : view === "open" ? "Queue is clear" : `Nothing ${view}`}>
-              {query ? "Search covers titles, bodies, people and places." : view === "open" ? "New work from your connections lands here, ranked." : undefined}
-            </EmptyState>
-          )}
-          {grouped.map((g) => {
-            const rows = g.items.filter((i) => drawnTops.has(i.id));
-            return rows.length > 0 && (
-              <div key={g.kind ?? "all"}>
-                {g.kind && <div className={cx("urgency-group", `urgency-${g.kind}`)}>{groupHeading[g.kind]}</div>}
-                {rows.map((i) => row(i))}
+    <div className="work">
+      <SidebarContent>
+        <section className="queue">
+          {toolbar}
+          <div className="queue-list" role="listbox" aria-label="Work queue" tabIndex={0}
+            aria-activedescendant={selected && shown.includes(selected) ? `row-${selected}` : undefined}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && e.target === e.currentTarget && selected) document.getElementById(`row-${selected}`)?.click();
+            }}>
+            {!drawn.length && (
+              <EmptyState icon={query ? "search" : "check"} title={query ? "No matches" : view === "open" ? "Queue is clear" : `Nothing ${view}`}>
+                {query ? "Search covers titles, bodies, people and places." : view === "open" ? "New work from your connections lands here, ranked." : undefined}
+              </EmptyState>
+            )}
+            {grouped.map((g) => {
+              const rows = g.items.filter((i) => drawnTops.has(i.id));
+              return rows.length > 0 && (
+                <div key={g.kind ?? "all"}>
+                  {g.kind && <div className={cx("urgency-group", `urgency-${g.kind}`)}>{groupHeading[g.kind]}<span>{g.items.length}</span></div>}
+                  {rows.map((i) => row(i))}
+                </div>
+              );
+            })}
+            {more > 0 && (
+              <div ref={moreRef} className="queue-more">
+                <Button variant="ghost" size="sm" onClick={() => setLimit((l) => l + PAGE)}>Show {Math.min(more, PAGE)} more of {more}</Button>
               </div>
-            );
-          })}
-          {more > 0 && (
-            <div ref={moreRef} className="queue-more">
-              <Button variant="ghost" size="sm" onClick={() => setLimit((l) => l + PAGE)}>Show {Math.min(more, PAGE)} more of {more}</Button>
-            </div>
-          )}
-        </div>
-      </section>
+            )}
+          </div>
+        </section>
+      </SidebarContent>
       <section className="pane work-pane">
         {selected === NEW ? (
           <NewChat project={project} onStarted={(itemId) => {
@@ -584,7 +564,7 @@ export function QueueRow({ item, agent, workflow, status, waiting, hideProject, 
   );
   const snoozed = item.state === "snoozed" && item.snoozed_until && <Badge icon="clock">{timeUntil(item.snoozed_until)}</Badge>;
   return (
-    <div id={compact ? undefined : `row-${item.id}`} role="option" aria-selected={selected} className={cx("row", selected && "selected", quiet && "row-quiet", menu && "menu-open", compact && "compact", leaving && "leaving", leaving === "done" && "leaving-done")} onClick={onSelect}
+    <div id={compact ? undefined : `row-${item.id}`} role="option" aria-selected={selected} className={cx("row", selected && "selected", quiet && "row-quiet", (menu || ctx) && "menu-open", compact && "compact", leaving && "leaving", leaving === "done" && "leaving-done")} onClick={onSelect}
       onContextMenu={(e) => (e.preventDefault(), setMenu(false), setCtx({ x: e.clientX, y: e.clientY }))}>
       <span className="row-glyph">
         <SourceGlyph kind={item.kind} source={item.source} icon={k.icon} tone={k.tone} size={compact ? 24 : 28} />

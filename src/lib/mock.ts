@@ -17,7 +17,7 @@ import type {
   AuditEntry, AutofixWatch, Block, Chat, ConnectorInfo, ContextEntry, ContextStatus, EngineEvent, ItemState, Pressure, QueueItem, RateLimitState,
   Entity, GraphView, Project, ProjectNote, ProjectRepo, ProjectResource, ResourceInput, Segment, PullReview, Session, SessionMessage, TabConfig, Urgency, UsageRow, WorkspaceProgress,
   VaultAudit, VaultDevice, VaultEntry, VaultEntryInput, VaultStatus,
-  ProjectAnchor, EntityRef,
+  ProjectAnchor, EntityRef, WorkflowRun, RunView,
 } from "./types";
 
 const harnesses = harnessData as unknown as Harness[];
@@ -314,7 +314,24 @@ const mockSlashCommands = [
 export const mockApi = {
   async invoke<T>(cmd: string, args: Record<string, any> = {}): Promise<T> {
     const r = await (async () => {
+      if (cmd === "project_workflow_runs") {
+        const project = new Map(items.filter((i) => i.project_id === args.projectId).map((i) => [i.id, i]));
+        const runs = await mockApi.invoke<WorkflowRun[]>("workflow_runs", { limit: 500 });
+        return runs.flatMap((r) => {
+          const item = r.item_id && project.get(r.item_id);
+          if (!item || r.dry_run) return [];
+          const view = queueWorkflowMock("workflow_run_view", { runId: r.id }, { items: () => items, emit }) as RunView | null;
+          return [{ id: r.id, workflow_id: r.workflow_id, workflow_name: r.workflow_name, item_id: item.id, item_title: item.title,
+            started_at: r.started_at, status: r.status, state: view?.state ?? null,
+            declined: r.status === "stopped" && r.steps[r.steps.length - 1]?.status === "blocked" }];
+        });
+      }
       const qwf = queueWorkflowMock(cmd, args, { items: () => items, emit });
+      if (cmd === "workflow_run_view" && qwf === null) {
+        const runs = await mockApi.invoke<WorkflowRun[]>("workflow_runs", { limit: 500 });
+        const run = runs.find((r) => r.id === args.runId);
+        if (run) return { run, state: null, agents: [], started_by: null, caused_by: null, approval: null };
+      }
       if (qwf !== NOT_HANDLED) return qwf;
       const wf = workflowMock(cmd, args, { items: () => items, connectors: () => connectors, emit });
       if (cmd === "workflow_runs" && Array.isArray(wf) && !args.workflowId)
@@ -598,7 +615,10 @@ export const mockApi = {
           return i?.project_id && c && routeFor(c) !== i.project_id ? c : null;
         }
         case "project_repo_delete": repos = repos.filter((r) => !(r.project_id === args.projectId && (r.id === args.id || r.repo === args.id))); return null;
-        case "project_items": return items.filter((i) => i.project_id === args.projectId).sort((a, b) => Number(a.state === "done") - Number(b.state === "done") || b.occurred_at.localeCompare(a.occurred_at)).slice(0, 50);
+        case "project_items": {
+          const recent = items.filter((i) => i.project_id === args.projectId).sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+          return [...recent.filter((i) => i.state !== "done"), ...recent.filter((i) => i.state === "done").slice(0, 50)];
+        }
         case "project_notes": return notes.filter((n) => n.project_id === args.projectId);
         case "project_note_save": {
           const now = new Date().toISOString();
@@ -850,6 +870,7 @@ export const mockApi = {
         }
         case "folder_problem": return null;
         case "mcp_info": return { url: "http://127.0.0.1:47821/mcp", token: "mock-token" };
+        case "github_my_pulls": return [];
         case "github_pull": return samplePull(args.repo, args.number);
         case "storage_usage": return {
           attachments: { bytes: 1_048_576, files: 15 },

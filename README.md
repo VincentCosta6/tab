@@ -8,7 +8,23 @@ Built with [Tauri 2](https://tauri.app) (Rust core) and React.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the phased plan, and [docs/RELEASING.md](docs/RELEASING.md) for cutting a release and setting up signing.
 
+## Moving around the desktop app
+
+Open the command palette with **⇧⌘P** or **⌘K** to find a command or an open work item. Use ↑ and ↓ to choose a result, Return to open it, and Esc to go back. On Windows and Linux use Ctrl in place of ⌘.
+
+| Action | Shortcut |
+| --- | --- |
+| New chat | ⌘N |
+| Show or hide the sidebar | ⌘/ |
+| Settings | ⌘, |
+| Work, Projects, Reviews (with GitHub), Connections, Workflows | ⌘1 through ⌘5 |
+
+Drag the edge of the Work queue to resize it. Double-click the edge to restore its default width. Tab remembers the width and sidebar visibility across launches. The last 30 unfinished replies in existing threads and project coordinator chats stay in memory until you close or reload the window.
+
 ## What works today
+
+- **Projects** opens on Overview. Choose a count to see threads awaiting input, work in progress, linked pull requests or open items. Open a request to answer an agent, review a pull request or decide a workflow approval. Threads includes the coordinator and project conversations.
+- **Project workflows** lists workflows scoped to this project and shared workflows that ran on its items. New workflows start disabled with the project condition filled in. Editing a shared workflow affects every project that uses it.
 
 - **Work**: a ranked queue grouped by urgency, with search (SQLite FTS5 trigram), filters by app, and real product marks for each source. Hover a row to snooze or finish it; the actions overlay the right edge so nothing shifts. Keyboard: `j`/`k` move, `e` done, `s` snooze (then `1`–`4`), `o` open, `r` review a PR, `n` new chat, `/` search.
 - **Chat on any item**: opening an item shows a chat with your agent. The context bar above it rolls up everything around the item: the item itself with its cached rich preview, pinned and attached **Context** (sent with every message), and **Found** (things the agent filed through MCP, plus knowledge-graph neighbors) that you promote with one click. The first message starts a session for that item; later messages resume it. Tool approvals appear in the chat.

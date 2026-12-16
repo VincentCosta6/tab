@@ -9,7 +9,7 @@ import type {
   Activity, Issue, Suggestion, Workflow, WorkflowRun, ItemWorkflowStatus, RunView, WorkflowFactory, WorkflowInsights, AppVersion, AppUpdate, AppUpdateProgress, Account, AccountStatus, Job, ModelFamily, Runner, RunsOn,
   AgentMcpServer, ManifestStatus, MarketListing, MarketListingView, MarketPreview, McpCatalogEntry, McpCloudState, McpImportCandidate, McpImportResult, McpProbe, McpServerInfo, McpSignInEvent, McpTool, ToolPolicy, JobGaps,
   EmailSignInStatus, MailProvider, Segment, SessionMessage, ChatRewound, RewoundFiles, VaultAudit, VaultEntry, VaultEntryInput, VaultStatus,
-  ProjectAnchor, EntityRef,
+  ProjectAnchor, ProjectRun, EntityRef,
 } from "./types";
 import { mockApi } from "./mock";
 import { HubListSchema, HubStatusSchema, RunnerStatusSchema, decode } from "./protocol/cloud";
@@ -78,7 +78,7 @@ export const api = {
   fileOpen: (path: string, reveal = false) => call<void>("file_open", { path, reveal }),
   startDictation: () => call<void>("start_dictation"),
   agentActivity: () => call<AgentActivity[]>("agent_activity"),
-  contextStatus: (ids: string[]) => call<Record<string, ContextStatus[]>>("context_status", { ids }),
+  contextStatus: (ids: string[], readOnly = false) => call<Record<string, ContextStatus[]>>("context_status", { ids, readOnly }),
   autofixList: (itemId: string) => call<AutofixWatch[]>("autofix_list", { itemId }),
   autofixSet: (itemId: string, url: string, on: boolean) => call<AutofixWatch[]>("autofix_set", { itemId, url, on }),
   autofixDismiss: (itemId: string, url: string, dismissed: boolean) => call<AutofixWatch[]>("autofix_dismiss", { itemId, url, dismissed }),
@@ -340,6 +340,7 @@ export const api = {
   workflowActivity: () => call<ItemWorkflowStatus[]>("workflow_activity"),
   /** An item's workflow runs, newest first, with what each links to. */
   itemWorkflowRuns: (itemId: string) => call<RunView[]>("item_workflow_runs", { itemId }),
+  projectWorkflowRuns: (projectId: string) => call<ProjectRun[]>("project_workflow_runs", { projectId }),
   workflowRunView: (runId: string) => call<RunView | null>("workflow_run_view", { runId }),
   /** Your answer to a run blocked on a step: approve that step for this run only, or decline and end it. */
   workflowRunAnswer: (runId: string, approve: boolean) => call<WorkflowRun>("workflow_run_answer", { runId, approve }),

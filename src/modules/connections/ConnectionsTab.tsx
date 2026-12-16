@@ -1,3 +1,4 @@
+import { SidebarContent } from "../shell/Sidebar";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, PageHeader, Section, StatusDot, Tabs, Toggle, cx } from "../../design/components";
 import { Brand, hasBrand } from "../../design/brands";
@@ -86,10 +87,30 @@ export function ConnectionsTab() {
   const [importing, setImporting] = useState(false);
   const importDialog = importing && <ImportDialog onClose={() => setImporting(false)} onOpen={(id) => setOpen(`mcp:${id}`)} />;
 
-  if (current) return <ConnectorDetail c={current} onBack={() => setOpen(null)} />;
+  const sidebar = (
+    <SidebarContent>
+      <nav className="sidebar-links" aria-label="Installed connections">
+        <h2>Installed</h2>
+        {installed.map((c) => (
+          <button key={c.id} aria-current={open === c.id ? "true" : undefined} onClick={() => setOpen(c.id)}>
+            <ConnectorMark c={c} size={20} /><span>{c.name}</span>
+            <StatusDot tone={statusView(c.status, c.available).tone} />
+          </button>
+        ))}
+        {servers.map((s) => (
+          <button key={s.id} aria-current={open === `mcp:${s.id}` ? "true" : undefined} onClick={() => setOpen(`mcp:${s.id}`)}>
+            <Icon name="plug" size={16} /><span>{s.name}</span>
+          </button>
+        ))}
+        <button onClick={() => { setOpen(null); setView("marketplace"); }}><Icon name="plus" size={16} /> Add connection</button>
+      </nav>
+    </SidebarContent>
+  );
+
+  if (current) return <>{sidebar}<ConnectorDetail key={current.id} c={current} onBack={() => setOpen(null)} /></>;
   if (open?.startsWith("mcp:")) {
     const id = open.slice(4);
-    return <McpDetail id={id} color={colorOf(servers.find((x) => x.id === id)?.catalog)} onBack={() => setOpen(null)} />;
+    return <>{sidebar}<McpDetail key={id} id={id} color={colorOf(servers.find((x) => x.id === id)?.catalog)} onBack={() => setOpen(null)} /></>;
   }
   const connectEntry = (e: (typeof catalog)[number]) => {
     let id = e.id;
@@ -100,7 +121,8 @@ export function ConnectionsTab() {
   };
 
   return (
-    <div className="page">
+    <div className="page connections-page">
+      {sidebar}
       <PageHeader
         title="Connections"
         subtitle="Each connection can bring work into your queue, give agents tools to act there, or both."

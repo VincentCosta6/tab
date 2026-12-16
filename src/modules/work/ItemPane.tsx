@@ -1,3 +1,4 @@
+import { editing, modalOpen } from "../../design/keyboard";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, UrgencyLabel, cx } from "../../design/components";
@@ -44,6 +45,7 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
   const qc = useQueryClient();
   const { data: item } = useItem(id);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [showRuns, setShowRuns] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   // After filing it by hand: offer to send the rest of its container there too.
   const [offer, setOffer] = useState<{ itemId: string; projectId: string; container: EntityRef } | null>(null);
@@ -83,9 +85,9 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (!item || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable || e.metaKey || e.ctrlKey) return;
-      if (snoozeOpen) return;
+      if (!item || editing(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || reviewing) return;
+      if (snoozeOpen || e.defaultPrevented ||
+          modalOpen() || document.querySelector('[role="menu"]')) return;
       if (e.key === "e") item.state === "done" ? reopen(item) : done(item);
       if (e.key === "s") setSnoozeOpen(true);
       if (e.key === "r" && pull) setReviewing(true);
@@ -115,12 +117,12 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
   const r = item.ranking;
   return (
     <div className={cx("item-pane", tint.className, arrived && "arrived")} style={tint.style}>
-      <header className="item-head">
+      <header className="item-head" data-tauri-drag-region>
         <div className="item-head-glyph">
           <SourceGlyph kind={item.kind} source={item.source} icon={k.icon} tone={k.tone} size={34} />
         </div>
         <ItemTitle item={item} />
-        <div className="item-meta">
+        <div className="item-meta" data-tauri-drag-region>
               <span className="item-project" title={item.routed_by ? `tab filed it here: ${item.routed_by}` : undefined}>
                 <ProjectPicker value={item.project_id ?? null} onChange={(p) => move(item, p)} compact />
               </span>
@@ -132,7 +134,7 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
               {item.state === "snoozed" && item.snoozed_until && <Badge icon="clock">back in {timeUntil(item.snoozed_until)}</Badge>}
               {item.state === "done" && <Badge tone="success" icon="check">Done</Badge>}
               {workflow && (
-                <button className="item-wf-pill" title="See the item's workflow runs" onClick={() => document.getElementById(`wf-runs-${item.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })}>
+                <button className="item-wf-pill" title="See the item's workflow runs" aria-expanded={showRuns} onClick={() => setShowRuns(!showRuns)}>
                   <WorkflowPill status={workflow} />
                 </button>
               )}
@@ -142,7 +144,7 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
           {item.url && <OpenMenu url={item.url} onOpenInTab={pull ? () => setReviewing(true) : undefined} tabLabel="Open in tab (review)" />}
           {item.state !== "done" && (
             <span className="menu-anchor">
-              <Button size="sm" icon="clock" shortcut="S" title="Snooze (S)" onClick={() => setSnoozeOpen((v) => !v)}>Snooze</Button>
+              <Button size="sm" icon="clock" shortcut="S" title="Snooze (S)" aria-haspopup="menu" aria-expanded={snoozeOpen} onClick={() => setSnoozeOpen((v) => !v)}>Snooze</Button>
               {snoozeOpen && <SnoozeMenu style={{ right: 0 }} onPick={(m) => snooze(item, m)} onClose={() => setSnoozeOpen(false)} />}
             </span>
           )}
@@ -156,9 +158,6 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
       {offer?.itemId === item.id && item.project_id === offer.projectId && (
         <RouteOffer projectId={offer.projectId} container={offer.container} onDone={() => setOffer(null)} />
       )}
-      <div className="item-cloud-gaps"><CloudGaps itemId={item.id} /></div>
-      <div id={`wf-runs-${item.id}`}><ItemWorkflows itemId={item.id} /></div>
-      <WorkflowIdeaCard item={item} />
       <ContextDrawer
         item={item}
         onSelect={onSelect}
@@ -181,6 +180,11 @@ export function ItemPane({ id, arrived, focusChat, onAct, onSelect }: {
         }
         right={tab === "content" && <RichSwitch item={item} mode={readMode} onChange={setReadMode} />}
       />
+      <div className="item-activity">
+        <ItemWorkflows itemId={item.id} expanded={showRuns} onToggle={() => setShowRuns(!showRuns)} />
+        <CloudGaps itemId={item.id} />
+        <WorkflowIdeaCard item={item} />
+      </div>
       {/* A file opened from the chat takes the middle; the chat docks on its right. */}
       <StageHost className="item-body" title={item.title} files={files}>
         <ChatView item={item} body={tab === "timeline" ? <Timeline itemId={item.id} /> : <Reader item={item} mode={readMode} />} showBody={tab !== "chat"} onSent={() => setTab("chat")} focus={focusChat} />

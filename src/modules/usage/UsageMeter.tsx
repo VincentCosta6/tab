@@ -85,8 +85,17 @@ export function UsageMeter({ onSettings }: { onSettings: () => void }) {
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      ref.current?.querySelector("button")?.focus();
+    };
     window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", escape);
+    };
   }, [open]);
 
   const groups = useMemo(() => (u ? groupByHarness(liveWindows(u.windows), harnesses) : []), [u, harnesses]);
@@ -108,6 +117,7 @@ export function UsageMeter({ onSettings }: { onSettings: () => void }) {
       <button
         className={cx("usage-chip", open && "active", overDaily && "over")}
         onClick={() => setOpen(!open)}
+        aria-expanded={open}
         title="Usage limits and agent spend"
       >
         {activeRows.length ? (

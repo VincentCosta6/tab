@@ -7,6 +7,7 @@ import { useConfig, useSaveConfig } from "../lib/hooks";
 import { ImportLogins, ImportOffer } from "./BrowserLogins";
 import type { AgentTabState as AgentTab } from "../lib/browser";
 import { Button, cx } from "./components";
+import { modalOpen } from "./keyboard";
 import { Icon } from "./icons";
 
 const WIDTH_KEY = "tab.browser.width";
@@ -63,6 +64,21 @@ export function BrowserDock() {
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   };
 
+  // Native child views stack above HTML, including modal dialogs. While a
+  // sheet or the review editor covers the dock, hide the child and suspend
+  // watch mode just as we do during a resize.
+  const [covered, setCovered] = useState(false);
+  const open = tabs.length > 0;
+  useLayoutEffect(() => {
+    if (!inTauri || !open) return;
+    const check = () => setCovered(modalOpen() || !!document.querySelector(".rv-takeover"));
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ["open"] });
+    check();
+    return () => observer.disconnect();
+  }, [open]);
+  const hidden = dragging || covered;
+
   // Native webviews: create one per tab, show the active one, keep it on the placeholder.
   useLayoutEffect(() => {
     if (!inTauri || !view.current) return;
@@ -73,23 +89,23 @@ export function BrowserDock() {
       created.current.add(t.id);
       api
         .browserOpen(t.id, t.url, bounds())
-        .then(() => (t.id === active && !dragging ? undefined : api.browserVisible(t.id, false)))
+        .then(() => (t.id === active && !hidden ? undefined : api.browserVisible(t.id, false)))
         .catch(() => created.current.delete(t.id));
     }
     for (const t of tabs) {
       if (!created.current.has(t.id)) continue;
-      const show = t.id === active && !dragging;
+      const show = t.id === active && !hidden;
       void api.browserVisible(t.id, show).catch(() => {});
       if (show) void api.browserBounds(t.id, bounds()).catch(() => {});
     }
-  }, [tabs, active, dragging]);
+  }, [tabs, active, hidden]);
 
   // Watch mode: tell tab which agent tab the person can see right now.
   useEffect(() => {
     if (!inTauri) return;
     const report = () => {
       const t = tabs.find((x) => x.id === active);
-      const seen = !!t?.agent && !dragging && document.visibilityState === "visible" && document.hasFocus();
+      const seen = !!t?.agent && !hidden && document.visibilityState === "visible" && document.hasFocus();
       void api.browserAgentWatch(seen ? t!.id : null).catch(() => {});
     };
     report();
@@ -102,9 +118,8 @@ export function BrowserDock() {
       document.removeEventListener("visibilitychange", report);
       void api.browserAgentWatch(null).catch(() => {});
     };
-  }, [tabs, active, dragging]);
+  }, [tabs, active, hidden]);
 
-  const open = tabs.length > 0;
   useEffect(() => {
     if (!inTauri || !view.current || !active) return;
     const fit = () => view.current && void api.browserBounds(active, bounds()).catch(() => {});
@@ -116,7 +131,7 @@ export function BrowserDock() {
 
   useEffect(() => {
     if (!expanded) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setBrowserExpanded(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !modalOpen() && setBrowserExpanded(false);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
@@ -152,7 +167,7 @@ export function BrowserDock() {
   return (
     <aside className={cx("bdock", expanded && "expanded")} style={{ width }} aria-label="Browser">
       <div className={cx("bdock-grip", dragging && "drag")} onPointerDown={drag} />
-      <div className="btabs" role="tablist">
+      <div className="btabs" role="tablist" aria-label="Browser tabs" data-tauri-drag-region>
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={t.id === active} className={cx("btab", t.id === active && "active", t.agent && "agent")} onClick={() => selectBrowserTab(t.id)} onAuxClick={(e) => e.button === 1 && closeBrowserTab(t.id)} title={t.url}>
             <Icon name={t.loading ? "refresh" : t.agent ? "bot" : "globe"} size={12} />

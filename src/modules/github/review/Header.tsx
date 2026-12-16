@@ -201,8 +201,8 @@ export function Header({ onBack, onMerged, local, onRefresh, refreshing }: { onB
   };
 
   return (
-    <header className="rv-header">
-      <div className="rv-header-row">
+    <header className="rv-header" data-tauri-drag-region>
+      <div className="rv-header-row" data-tauri-drag-region>
         <Button size="sm" variant="ghost" icon="arrow-left" onClick={onBack} title="Back" />
         <Brand name="github" size={18} />
         <div className="rv-title">

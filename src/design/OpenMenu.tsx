@@ -1,3 +1,4 @@
+import { editing, modalOpen } from "./keyboard";
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "../lib/api";
 import { openInTabBrowser } from "../lib/browser";
@@ -25,13 +26,13 @@ export function OpenMenu({ url, onOpenInTab, tabLabel = "Open in tab" }: { url: 
   // O opens the menu, as it opened the link before.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.key !== "o" || e.metaKey || e.ctrlKey || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable) return;
+      if (e.key !== "o" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || editing(e.target) || modalOpen()) return;
+      if (!open && document.querySelector('[role="menu"]')) return;
       setOpen((v) => !v);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open]);
 
   const pick = (f: () => void) => () => (setOpen(false), f());
   return (

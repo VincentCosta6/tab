@@ -72,7 +72,7 @@ const persister = createSyncStoragePersister({
  * harness list is built into the app and never goes stale, so a saved copy
  * from an older build would hide agents added since (Antigravity) for good.
  */
-const PERSIST_SKIP = new Set(["stream", "pressure", "search-index", "workflow-issues", "app-version", "app-update", "chat", "chats", "file", "pull", "image", "harnesses"]);
+const PERSIST_SKIP = new Set(["project-items", "context-status", "workflow-run-view", "stream", "pressure", "search-index", "workflow-issues", "app-version", "app-update", "chat", "chats", "file", "pull", "image", "harnesses"]);
 const persisted = (key: readonly unknown[]) =>
   !PERSIST_SKIP.has(String(key[0])) && !(key[0] === "items" && key[2]);
 
@@ -113,6 +113,7 @@ export const keys = {
   projects: ["projects"] as const,
   agentActivity: ["agent-activity"] as const,
   workflowActivity: ["workflow-activity"] as const,
+  projectRuns: (projectId: string) => ["workflow-runs", "project", projectId] as const,
   itemWorkflowRuns: (itemId: string) => ["item-workflow-runs", itemId] as const,
   contextStatus: (ids: string[]) => ["context-status", ids] as const,
   autofix: (itemId: string) => ["autofix", itemId] as const,
@@ -179,6 +180,8 @@ function LiveEvents() {
           // Agent activity skips done items, so a state change moves the badge.
           reload = window.setTimeout(() => {
             qc.invalidateQueries({ queryKey: keys.allItems });
+            qc.invalidateQueries({ queryKey: ["project-items"] });
+            qc.invalidateQueries({ queryKey: ["workflow-runs", "project"] });
             qc.invalidateQueries({ queryKey: keys.agentActivity });
           }, 120);
           break;
@@ -206,10 +209,12 @@ function LiveEvents() {
           qc.invalidateQueries({ queryKey: e.project_id ? keys.anchors(e.project_id) : ["project-anchors"] });
           qc.invalidateQueries({ queryKey: e.project_id ? keys.resources(e.project_id) : ["project-resources"] });
           qc.invalidateQueries({ queryKey: e.project_id ? keys.projectItems(e.project_id) : ["project-items"] });
+          qc.invalidateQueries({ queryKey: ["workflow-runs", "project"] });
           qc.invalidateQueries({ queryKey: keys.projects });
           break;
         case "workflows_changed":
           qc.invalidateQueries({ queryKey: ["workflows"] });
+          qc.invalidateQueries({ queryKey: ["workflow-runs", "project"] });
           break;
         case "cli_changed":
           // An agent changed something on the service. What shows it is
@@ -242,6 +247,8 @@ function LiveEvents() {
             // A workflow's agent asking you something moves its item to "Waiting for you".
             qc.invalidateQueries({ queryKey: keys.workflowActivity });
             qc.invalidateQueries({ queryKey: ["item-workflow-runs"] });
+            qc.invalidateQueries({ queryKey: ["workflow-runs", "project"] });
+            qc.invalidateQueries({ queryKey: ["workflow-run-view"] });
           }, 150);
           break;
       }

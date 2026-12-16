@@ -65,14 +65,11 @@ export function AgentNotice({ messages, starting }: { messages?: ChatMessage[]; 
       <Icon name={upgrade.phase === "done" ? "check-circle" : upgrade.phase === "failed" ? "alert" : "info"} size={14} />
       <div>
         {upgrade.phase === "idle" && (
-          <>
-            <strong>{name} {latest} is out.</strong>
-            <span>You have {have}. Update it before this chat starts?</span>
-            <span className="agent-notice-actions">
-              <Button size="sm" variant="primary" onClick={() => void update()}>Update {name}</Button>
-              <Button size="sm" variant="ghost" onClick={dismiss}>Not now</Button>
-            </span>
-          </>
+          <div className="agent-update">
+            <span title={`Installed version ${have}`}>{name} {latest} available</span>
+            <button className="link-button" onClick={() => void update()} aria-label={`Update ${name}`}>Update</button>
+            <button className="agent-notice-x" onClick={dismiss} title="Not now" aria-label="Not now"><Icon name="x" size={13} /></button>
+          </div>
         )}
         {upgrade.phase === "running" && (
           <>
