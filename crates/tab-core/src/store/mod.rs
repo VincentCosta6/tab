@@ -21,6 +21,7 @@ mod rollups;
 mod routing;
 mod segments;
 mod sessions;
+mod threads;
 mod usage;
 mod vault;
 mod vectors;
@@ -96,6 +97,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/029_project_routing.sql"),
     include_str!("migrations/030_autofix.sql"),
     include_str!("migrations/031_harness_plan_limits.sql"),
+    include_str!("migrations/032_thread_search.sql"),
+    include_str!("migrations/033_autofix_since.sql"),
 ];
 
 pub(crate) fn ts(t: DateTime<Utc>) -> String {

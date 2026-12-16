@@ -51,7 +51,7 @@ fn item_text(i: &QueueItem) -> String {
     t
 }
 
-fn to_blob(v: &[f32]) -> Vec<u8> {
+pub(super) fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
@@ -74,6 +74,7 @@ impl Store {
         conn.execute_batch(&format!(
             "DROP TABLE IF EXISTS doc_vec;
              DELETE FROM doc_embeddings;
+             DELETE FROM thread_embeddings;
              CREATE VIRTUAL TABLE doc_vec USING vec0(doc TEXT PRIMARY KEY, embedding float[{dim}] distance_metric=cosine);"
         ))?;
         conn.execute(
@@ -87,7 +88,7 @@ impl Store {
     /// Drops the index (search by meaning was turned off).
     pub fn vectors_clear(&self) -> anyhow::Result<()> {
         self.conn().execute_batch(
-            "DROP TABLE IF EXISTS doc_vec; DELETE FROM doc_embeddings; DELETE FROM embed_model;",
+            "DROP TABLE IF EXISTS doc_vec; DELETE FROM doc_embeddings; DELETE FROM embed_model; DELETE FROM thread_embeddings;",
         )?;
         Ok(())
     }
@@ -138,6 +139,21 @@ impl Store {
             key: format!("doc:res:{id}:{n}"),
             text: format!("{title}\n{text}"),
         }));
+        // Thread search uses the same local model. The stable uid survives
+        // sync and can't point at a different message after a rewind.
+        let mut pending = conn.prepare(
+            "SELECT p.uid, substr(p.content, 1, 2400) FROM thread_passages p
+             LEFT JOIN thread_embeddings e ON e.message_id=p.id
+             WHERE e.message_id IS NULL AND p.uid IS NOT NULL ORDER BY p.id DESC LIMIT ?1",
+        )?;
+        for row in pending.query_map([limit], |r| {
+            Ok(Doc {
+                key: format!("thread:{}", r.get::<_, String>(0)?),
+                text: r.get(1)?,
+            })
+        })? {
+            out.push(row?);
+        }
         // Drop vectors whose item or note is gone.
         conn.execute_batch(
             "DELETE FROM doc_vec WHERE doc IN (SELECT doc FROM doc_embeddings d WHERE
@@ -158,6 +174,14 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         for (doc, v) in docs {
+            if let Some(uid) = doc.strip_prefix("thread:") {
+                tx.execute(
+                    "INSERT OR REPLACE INTO thread_embeddings(message_id, embedding, embedded_at)
+                     SELECT id, ?2, ?3 FROM thread_passages WHERE uid=?1",
+                    params![uid, to_blob(v), ts(now)],
+                )?;
+                continue;
+            }
             // vec0 has no upsert.
             tx.execute("DELETE FROM doc_vec WHERE doc = ?1", [doc])?;
             tx.execute(
@@ -177,10 +201,11 @@ impl Store {
     /// How many docs have vectors, and how many are waiting.
     pub fn vectors_status(&self) -> anyhow::Result<(i64, i64)> {
         let conn = self.conn();
-        let done: i64 = conn.query_row("SELECT COUNT(*) FROM doc_embeddings", [], |r| r.get(0))?;
+        let done: i64 = conn.query_row("SELECT (SELECT COUNT(*) FROM doc_embeddings) +
+             (SELECT COUNT(*) FROM thread_embeddings e JOIN thread_passages p ON p.id=e.message_id)", [], |r| r.get(0))?;
         let total: i64 = conn.query_row(
             "SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM project_notes)
-                 + (SELECT COUNT(*) FROM resource_chunks)",
+                 + (SELECT COUNT(*) FROM resource_chunks) + (SELECT COUNT(*) FROM thread_passages)",
             [],
             |r| r.get(0),
         )?;
@@ -191,7 +216,8 @@ impl Store {
     pub fn vectors_last_indexed(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
         let conn = self.conn();
         let t: Option<String> =
-            conn.query_row("SELECT MAX(embedded_at) FROM doc_embeddings", [], |r| {
+            conn.query_row("SELECT MAX(embedded_at) FROM (SELECT MAX(embedded_at) AS embedded_at FROM doc_embeddings
+                 UNION ALL SELECT MAX(embedded_at) FROM thread_embeddings)", [], |r| {
                 r.get(0)
             })?;
         Ok(t.and_then(|t| super::parse_ts(&t).ok()))

@@ -1084,18 +1084,29 @@ impl AgentHub {
         role: &str,
         kind: &str,
         content: &str,
-        mut meta: serde_json::Value,
+        meta: serde_json::Value,
     ) {
+        if let Err(e) = self.try_post(session_id, role, kind, content, meta) {
+            tracing::error!(error = %e, "storing session message failed");
+        }
+    }
+
+    pub(crate) fn try_post(
+        &self,
+        session_id: &str,
+        role: &str,
+        kind: &str,
+        content: &str,
+        mut meta: serde_json::Value,
+    ) -> anyhow::Result<()> {
         if role == "assistant" && kind == "text" {
             self.share_named_files(session_id, content, &mut meta);
         }
-        match self
+        let message = self
             .store
-            .message_add(session_id, role, kind, content, &meta, Utc::now())
-        {
-            Ok(message) => self.emit(EngineEvent::SessionMessage { message }),
-            Err(e) => tracing::error!(error = %e, "storing session message failed"),
-        }
+            .message_add(session_id, role, kind, content, &meta, Utc::now())?;
+        self.emit(EngineEvent::SessionMessage { message });
+        Ok(())
     }
 
     /// Which files a chat's replies may share to the hub. tab reads them
@@ -1803,7 +1814,9 @@ impl AgentHub {
             .is_some_and(|m| {
                 m.role == "assistant" && m.kind == "text" && ends_with_question(&m.content)
             });
-        if asked {
+        // An MCP handoff may have files, a tool receipt and a short final
+        // reply after its questions. An answer starts the next turn.
+        if asked || presented_question(&messages) {
             self.update(session_id, Some(SessionStatus::NeedsInput), None);
         }
     }
@@ -2251,9 +2264,17 @@ impl AgentHub {
              - Connecting a service: tab_list_connections, tab_configure_connection, then \
              tab_test_connection; tab_find_email_server finds an email host. Never ask for passwords or \
              tokens in chat: tab_ask_for_secret shows a card they type it into.\n\
-             Write replies as fully as the work calls for: what you found, what you changed and why, \
-             trade-offs and anything left open, as you would in the terminal.\n",
+             - When asked to change tab preferences use tab_get_settings and tab_update_settings. For a \
+             separate thread use tab_register_thread, with a prompt to start it now, or tab_start_thread later.\n",
         );
+        if self.config().brief_replies {
+            out.push_str(
+                "Put the result first. Unless asked for detail, use one short sentence, skip narration, \
+                 and show the actual deliverables (screenshots, HTML, PR links). Label decisions, blockers \
+                 and questions on separate lines. Use tab_present for a handoff with several outputs when \
+                 available. Don't repeat it in prose. Keep important caveats and failures visible.\n",
+            );
+        }
         if let Some(root) = dev_checkout() {
             out.push_str(&format!(
                 "\nThis is a dev build of tab, running from {root}. That checkout is read-only to you: each \
@@ -2884,9 +2905,42 @@ mod notes_tests {
     }
 }
 
+fn presented_question(messages: &[crate::model::SessionMessage]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != "user")
+        .any(|m| {
+            m.role == "assistant"
+                && m.kind == "text"
+                && m.meta["presented"] == true
+                && m.meta["asks"] == true
+        })
+}
+
 #[cfg(test)]
 mod question_tests {
-    use super::ends_with_question;
+    use super::{ends_with_question, presented_question};
+    #[test]
+    fn presented_question_stays_pending_until_a_reply() {
+        let message = |role: &str, kind: &str| crate::model::SessionMessage {
+            role: role.into(),
+            kind: kind.into(),
+            id: 1,
+            session_id: "s".into(),
+            content: "Choose a version".into(),
+            created_at: chrono::Utc::now(),
+            meta: serde_json::json!({"presented":true,"asks":true}),
+        };
+        let mut messages = vec![
+            message("user", "text"),
+            message("assistant", "text"),
+            message("tool", "tool_result"),
+        ];
+        assert!(presented_question(&messages));
+        messages.push(message("user", "text"));
+        assert!(!presented_question(&messages));
+    }
 
     #[test]
     fn spots_a_closing_question() {

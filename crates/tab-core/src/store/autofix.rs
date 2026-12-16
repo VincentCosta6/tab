@@ -6,8 +6,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use super::{Store, parse_ts, ts};
 use crate::autofix::Watch;
 
-const COLS: &str =
-    "item_id, url, enabled, dismissed, active_at, next_at, checked_at, head, handled, last";
+const COLS: &str = "item_id, url, enabled, dismissed, active_at, next_at, checked_at, head, handled, last, enabled_at";
 
 fn read(r: &Row) -> rusqlite::Result<Watch> {
     let opt_ts = |i: usize| -> rusqlite::Result<Option<DateTime<Utc>>> {
@@ -26,6 +25,7 @@ fn read(r: &Row) -> rusqlite::Result<Watch> {
         head: r.get(7)?,
         handled: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
         last: r.get(9)?,
+        enabled_at: opt_ts(10)?,
     })
 }
 
@@ -51,6 +51,24 @@ impl Store {
             .optional()?)
     }
 
+    /// A background adoption must never overwrite an explicit choice made
+    /// while the context status was being fetched. GitHub names ignore case.
+    pub fn autofix_adopt(
+        &self,
+        item_id: &str,
+        url: &str,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO autofix (item_id, url, enabled, active_at, next_at, enabled_at)
+             SELECT ?1, ?2, 1, ?3, ?3, ?3 WHERE NOT EXISTS (
+               SELECT 1 FROM autofix WHERE item_id = ?1 AND url = ?2 COLLATE NOCASE
+             )",
+            params![item_id, url, ts(now)],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Turns autofix on or off. Turning it on counts as activity and looks
     /// right away; turning it off forgets what was handed over.
     pub fn autofix_enable(
@@ -61,11 +79,12 @@ impl Store {
         now: DateTime<Utc>,
     ) -> anyhow::Result<()> {
         self.conn().execute(
-            "INSERT INTO autofix (item_id, url, enabled, active_at, next_at) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO autofix (item_id, url, enabled, active_at, next_at, enabled_at) VALUES (?1, ?2, ?3, ?4, ?5, ?4)
              ON CONFLICT(item_id, url) DO UPDATE SET enabled = excluded.enabled,
                active_at = excluded.active_at, next_at = excluded.next_at, dismissed = 0,
-               handled = CASE WHEN excluded.enabled THEN handled ELSE '[]' END,
-               last = CASE WHEN excluded.enabled THEN last ELSE NULL END",
+               enabled_at = excluded.enabled_at, checked_at = NULL, head = NULL,
+               handled = '[]', last = NULL
+             WHERE autofix.enabled != excluded.enabled OR autofix.dismissed = 1",
             params![item_id, url, on, ts(now), on.then(|| ts(now))],
         )?;
         Ok(())
@@ -105,7 +124,7 @@ impl Store {
         self.conn().execute(
             "UPDATE autofix SET enabled = ?3, active_at = ?4, next_at = ?5, checked_at = ?6,
                head = ?7, handled = ?8, last = ?9
-             WHERE item_id = ?1 AND url = ?2 AND enabled = 1",
+             WHERE item_id = ?1 AND url = ?2 AND enabled = 1 AND enabled_at IS ?10",
             params![
                 w.item_id,
                 w.url,
@@ -116,6 +135,7 @@ impl Store {
                 w.head,
                 serde_json::to_string(&w.handled)?,
                 w.last,
+                w.enabled_at.map(ts),
             ],
         )?;
         Ok(())
@@ -126,6 +146,19 @@ impl Store {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn defaults_apply_only_to_unseen_links() {
+        let s = Store::in_memory().unwrap();
+        let now = Utc::now();
+        let url = "https://github.com/Org/Project/pull/5";
+        assert!(s.autofix_adopt("i", url, now).unwrap());
+        assert!(!s.autofix_adopt("i", url, now).unwrap());
+        s.autofix_enable("i", url, false, now).unwrap();
+        assert!(!s.autofix_adopt("i", &url.to_lowercase(), now).unwrap());
+        assert!(s.autofix_due(now).unwrap().is_empty());
+        assert!(s.autofix_adopt("other", url, now).unwrap());
+    }
 
     #[test]
     fn enable_check_dismiss() {
@@ -149,6 +182,14 @@ mod tests {
         s.autofix_checked(&w).unwrap();
         let got = s.autofix_for_item("i").unwrap();
         assert!(got[0].dismissed && !got[0].enabled);
+
+        // A stale check can't overwrite a new watch after re-enabling.
+        s.autofix_enable("i", url, true, now + Duration::minutes(5))
+            .unwrap();
+        s.autofix_checked(&w).unwrap();
+        let newer = s.autofix_get("i", url).unwrap().unwrap();
+        assert!(newer.enabled && newer.handled.is_empty());
+        assert!(newer.enabled_at > w.enabled_at);
 
         // Off forgets what was handed over.
         s.autofix_enable("i", url, false, now).unwrap();

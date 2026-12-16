@@ -5,6 +5,8 @@
 //! requires the bearer token on every request.
 //!
 //! Tools:
+//! * Session-only settings, thread control, coordinator retrieval and
+//!   result cards are in [`controls`].
 //! * `tab_search`, `tab_get_item`: read the queue.
 //! * `tab_add_found`: file something relevant under the item's Found section.
 //! * `tab_attach_context`: attach a queue item (or link) as Context.
@@ -51,6 +53,9 @@
 //! sign-in added and each tool's allowed / ask / off choice applied, and
 //! `/oauth/callback` is where the browser comes back after signing in.
 
+mod controls;
+pub use controls::SettingsPatch;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -78,6 +83,9 @@ use tab_domain::CliEffect;
 /// What the MCP server needs from the running engine.
 #[async_trait]
 pub trait EngineAccess: Send + Sync + 'static {
+    async fn update_chat_settings(&self, _patch: SettingsPatch) -> anyhow::Result<()> {
+        anyhow::bail!("settings can't be changed from here")
+    }
     async fn create_task(&self, task: NewTask) -> anyhow::Result<QueueItem>;
     async fn preview(&self, item_id: &str) -> anyhow::Result<Preview>;
     /// Changes a task made in tab (title, details, priority, due time).
@@ -1176,7 +1184,9 @@ const ALWAYS_LOAD: &[&str] = &[
 /// [`ALWAYS_LOAD`], false for the rest. Other agents ignore `_meta`.
 fn with_load_hints(mut tools: Value) -> Value {
     for t in tools.as_array_mut().into_iter().flatten() {
-        let always = t["name"].as_str().is_some_and(|n| ALWAYS_LOAD.contains(&n));
+        let always = t["name"].as_str().is_some_and(|n| {
+            ALWAYS_LOAD.contains(&n) || matches!(n, "tab_present" | "tab_search_threads")
+        });
         t["_meta"] = json!({ "anthropic/alwaysLoad": always });
     }
     tools
@@ -1653,6 +1663,9 @@ impl McpServer {
             "ping" => Ok(json!({})),
             "tools/list" => {
                 let mut list = tools();
+                if let Some(all) = list.as_array_mut() {
+                    all.extend(self.control_tools(session));
+                }
                 if let (Some(role), Some(all)) = (self.vault_role(session), list.as_array_mut()) {
                     all.extend(
                         vault_tools(role.coordinator)
@@ -2170,6 +2183,9 @@ impl McpServer {
                 .filter(|v| !v.trim().is_empty())
                 .map(str::to_string)
         };
+        if controls::NAMES.contains(&name) {
+            return self.control_call(session, name, args).await;
+        }
         if name.starts_with("tab_browser_") {
             let s = self.browser_session(session).await.ok_or_else(|| {
                 anyhow::anyhow!(
@@ -2442,11 +2458,19 @@ impl McpServer {
                     entry.section.as_str()
                 )))
             }
-            "tab_create_task" => {
+            "tab_create_task" | "tab_register_thread" => {
+                let register = name == "tab_register_thread";
+                if register {
+                    self.check_registration(session, &args)?;
+                }
                 let due_at = args["due_in_minutes"]
                     .as_i64()
                     .map(|m| Utc::now() + chrono::Duration::minutes(m.max(1)));
-                let start = s("start_agent").filter(|p| !p.trim().is_empty());
+                let start = if register {
+                    s("prompt")
+                } else {
+                    s("start_agent")
+                };
                 // Checked before anything is created, so a refusal leaves no task behind.
                 if start.is_some() {
                     anyhow::ensure!(
@@ -2463,7 +2487,7 @@ impl McpServer {
                     && self.hub.is_woken(sid)
                 {
                     let title = s("title").unwrap_or_default();
-                    let summary = format!("Start an agent on \"{title}\"");
+                    let summary = format!("Start an agent on \"{title}\"\n{p}");
                     let input = json!({ "title": title, "start_agent": p });
                     if let Decision::Deny(_) = self
                         .hub
@@ -2474,7 +2498,13 @@ impl McpServer {
                     }
                 }
                 // Follow-ups land in the same project as the chat's task.
-                let project_id = self.project_arg(session, &args)?.map(|p| p.id);
+                let project_id = if register {
+                    let caller = self.control_session(session)?;
+                    self.may_start_agents(session)?;
+                    self.thread_project(&caller)?
+                } else {
+                    self.project_arg(session, &args)?.map(|p| p.id)
+                };
                 let item = self
                     .engine
                     .create_task(NewTask {
@@ -2533,6 +2563,20 @@ impl McpServer {
                         change: Change::Updated,
                         item: linked,
                     });
+                }
+                if register {
+                    let chat = self.hub.session_for_item(&item.id)?;
+                    let mut out = json!({"thread_id":chat.id, "item_id":item.id, "title":item.event.title,
+                        "started":false});
+                    if let Some(prompt) = start {
+                        match self.hub.send(&chat.id, &prompt) {
+                            Ok(()) => out["started"] = true.into(),
+                            Err(e) => out["start_error"] = e.to_string().into(),
+                        }
+                    } else if args.get("prompt").is_some() {
+                        out["start_error"] = "Start declined".into();
+                    }
+                    return Ok(text(out.to_string()));
                 }
                 if let Some(prompt) = start {
                     let chat = self.hub.session_for_item(&item.id)?;
@@ -3272,7 +3316,13 @@ mod tests {
                 ..Default::default()
             };
             match self.0.upsert(&e, Utc::now())? {
-                crate::store::Upsert::Inserted(i) => Ok(i),
+                crate::store::Upsert::Inserted(i) => match t.project_id {
+                    Some(p) => Ok(self
+                        .0
+                        .item_set_project(&i.id, Some(&p), Utc::now())?
+                        .unwrap_or(i)),
+                    None => Ok(i),
+                },
                 _ => anyhow::bail!("not inserted"),
             }
         }
@@ -3284,6 +3334,234 @@ mod tests {
                 stale: false,
             })
         }
+    }
+
+    struct ControlEngine(Arc<AgentHub>, Arc<Store>);
+
+    #[async_trait]
+    impl EngineAccess for ControlEngine {
+        async fn update_chat_settings(&self, patch: SettingsPatch) -> anyhow::Result<()> {
+            let mut config = self.0.config();
+            patch.apply(&mut config);
+            self.0.set_config(config).await;
+            Ok(())
+        }
+        async fn create_task(&self, task: NewTask) -> anyhow::Result<QueueItem> {
+            NoEngine(self.1.clone()).create_task(task).await
+        }
+        async fn preview(&self, id: &str) -> anyhow::Result<Preview> {
+            NoEngine(self.1.clone()).preview(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn session_controls_are_scoped_and_use_the_normal_chat_path() -> anyhow::Result<()> {
+        let store = Arc::new(Store::in_memory()?);
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AgentConfig {
+            kind: Some(AgentKind::ClaudeCode),
+            command: Some(
+                dir.join("nonexistent-test-agent")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            workdir: Some(dir.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let hub = AgentHub::new(store.clone(), events.clone(), config, dir.clone());
+        let engine = Arc::new(ControlEngine(hub.clone(), store.clone()));
+        let server = Arc::new(McpServer {
+            store: store.clone(),
+            hub: hub.clone(),
+            engine: engine.clone(),
+            events,
+            token: "secret".into(),
+        });
+        let project = store.project_save(None, "River", "", "", Utc::now())?;
+        let task = engine
+            .create_task(NewTask {
+                title: "Plan".into(),
+                project_id: Some(project.id.clone()),
+                ..Default::default()
+            })
+            .await?;
+        let chat = hub.session_for_item(&task.id)?;
+        let coordinator = store.session_create_keyed(
+            &crate::agents::coordinator::key(&project.id),
+            chat.agent,
+            "Coordinator",
+            &chat.cwd,
+            Utc::now(),
+        )?;
+        let regular = Some(chat.id.as_str());
+        let coord = Some(coordinator.id.as_str());
+        let names = |id| {
+            server
+                .control_tools(id)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(names(None).is_empty());
+        assert!(names(regular).contains(&"tab_register_thread".into()));
+        assert!(!names(regular).contains(&"tab_search_threads".into()));
+        assert!(names(coord).contains(&"tab_search_threads".into()));
+        let job = store.session_create_keyed("job:1", chat.agent, "Job", &chat.cwd, Utc::now())?;
+        for caller in [None, Some(job.id.as_str())] {
+            assert!(names(caller).is_empty());
+            assert!(
+                server
+                    .call(caller, "tab_register_thread", json!({"title":"hidden"}))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                server
+                    .call(caller, "tab_get_settings", json!({}))
+                    .await
+                    .is_err()
+            );
+        }
+        let value = |v: Value| {
+            serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        assert!(
+            server
+                .call(
+                    regular,
+                    "tab_register_thread",
+                    json!({"title":"X","project":"Other"})
+                )
+                .await
+                .is_err()
+        );
+        let thread = value(
+            server
+                .call(regular, "tab_register_thread", json!({"title":"Design"}))
+                .await?,
+        );
+        let id = thread["thread_id"].as_str().unwrap();
+        assert_eq!(thread["started"], false);
+        assert!(store.messages(id)?.is_empty());
+        assert!(!names(Some(id)).contains(&"tab_register_thread".into()));
+        assert!(
+            server
+                .call(
+                    Some(id),
+                    "tab_register_thread",
+                    json!({"title":"recursive"})
+                )
+                .await
+                .is_err()
+        );
+        for caller in [regular, coord] {
+            let list = value(server.call(caller, "tab_list_threads", json!({})).await?);
+            assert!(
+                list["threads"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["thread_id"] == id)
+            );
+        }
+        let start = json!({"thread_id":id,"prompt":"Make a prototype"});
+        assert!(
+            server
+                .call(Some(id), "tab_start_thread", start.clone())
+                .await
+                .is_err()
+        );
+        server
+            .call(regular, "tab_start_thread", start.clone())
+            .await?;
+        assert_eq!(store.messages(id)?[0].content, "Make a prototype");
+        assert!(
+            server
+                .call(regular, "tab_start_thread", start)
+                .await
+                .is_err()
+        );
+        let query = json!({"query":"lantern","thread_id":chat.id});
+        let handoff = json!({
+            "decisions":["Use lantern"],
+            "files":[dir.join("report.html")],
+            "questions":["Ready?"]
+        });
+        server.call(regular, "tab_present", handoff).await?;
+        assert_eq!(store.messages(&chat.id)?.last().unwrap().meta["asks"], true);
+        assert!(
+            server
+                .call(regular, "tab_search_threads", query.clone())
+                .await
+                .is_err()
+        );
+        let hits = value(server.call(coord, "tab_search_threads", query).await?);
+        assert_eq!(hits["passages"][0]["thread_id"], chat.id);
+        assert!(
+            hits["passages"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("Use lantern")
+        );
+        let prefs = value(server.call(regular, "tab_get_settings", json!({})).await?);
+        assert_eq!(prefs["chat_view"], "results");
+        assert_eq!(prefs.as_object().unwrap().len(), 4);
+        for bad in [
+            json!({"strict":false}),
+            json!({"chat_view":"invalid"}),
+            json!({}),
+            json!({"brief_replies":null}),
+        ] {
+            assert!(
+                server
+                    .call(regular, "tab_update_settings", bad)
+                    .await
+                    .is_err()
+            );
+        }
+        for answer in [Decision::Deny("no".into()), Decision::Allow] {
+            let update = server.call(
+                regular,
+                "tab_update_settings",
+                json!({"chat_view":"transcript"}),
+            );
+            let respond = async {
+                tokio::task::yield_now().await;
+                let pending = hub.pending_approvals(&chat.id);
+                assert_eq!(pending.len(), 1);
+                assert!(pending[0].summary.contains("transcript"));
+                hub.resolve_approval(&pending[0].id, answer.clone())
+            };
+            let (res, ok) = tokio::join!(update, respond);
+            assert!(ok);
+            assert_eq!(res.is_ok(), answer == Decision::Allow);
+            assert_eq!(
+                hub.config().chat_view == crate::config::ChatView::Transcript,
+                answer == Decision::Allow
+            );
+        }
+        let url = serve(server.clone(), 48940).await?;
+        let token = chat_token("secret", &chat.id);
+        let req = |sid: &str| {
+            reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(&token)
+                .header("x-tab-session", sid)
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                .send()
+        };
+        assert_eq!(req(&coordinator.id).await?.status(), 401);
+        let list: Value = req(&chat.id).await?.json().await?;
+        assert!(
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "tab_present")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
     }
 
     #[tokio::test]
