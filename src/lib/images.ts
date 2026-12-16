@@ -67,4 +67,7 @@ export function openImages(images: (string | ViewerImage)[], index = 0) {
   window.dispatchEvent(new CustomEvent("tab:open-images", { detail: { images: list, index } }));
 }
 
-export const fileName = (src: string) => decodeURIComponent(src.split(/[\\/]/).pop()?.split("?")[0] ?? src);
+export function fileName(src: string) {
+  const name = src.split(/[\\/]/).pop()?.split("?")[0] ?? src;
+  try { return decodeURIComponent(name); } catch { return name; }
+}

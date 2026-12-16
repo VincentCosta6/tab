@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Meter, cx } from "../../design/components";
 import { timeUntil } from "../../lib/format";
 import { api } from "../../lib/api";
 import { useConfig, useHarnesses } from "../../lib/hooks";
-import type { AgentKind, Harness, PlanWindow, Tone } from "../../lib/types";
+import { groupByHarness, liveWindows, remainingPct } from "./limits";
+import type { PlanWindow, Tone } from "../../lib/types";
 import { HarnessIcon } from "../work/ModelMenu";
 
 const windowLabel: Record<string, string> = {
@@ -18,67 +19,24 @@ const labelFor = (w: PlanWindow) => w.label || windowLabel[w.window] || w.window
 
 export const money = (n: number) => (Number.isInteger(n) ? `$${n}` : n >= 100 ? `$${n.toFixed(0)}` : n >= 10 ? `$${n.toFixed(1)}` : `$${n.toFixed(2)}`);
 const tone = (u: number): Tone => (u >= 0.9 ? "danger" : u >= 0.75 ? "warning" : "accent");
-const remainingPct = (u: number) => Math.max(0, Math.min(100, Math.round((1 - u) * 100)));
-
-/** Plan windows that haven't reset yet. */
-function liveWindows(ws: PlanWindow[]) {
-  const now = Date.now();
-  return ws.filter((w) => w.utilization != null && (!w.resets_at || new Date(w.resets_at).getTime() > now));
-}
-
-interface HarnessUsage {
-  agent: AgentKind;
-  harness: Harness | undefined;
-  name: string;
-  windows: PlanWindow[];
-  tightest: PlanWindow;
-  leftPct: number;
-}
-
-function groupByHarness(windows: PlanWindow[], harnesses: Harness[]): HarnessUsage[] {
-  const byAgent = new Map<AgentKind, PlanWindow[]>();
-  for (const w of windows) {
-    const list = byAgent.get(w.agent) ?? [];
-    list.push(w);
-    byAgent.set(w.agent, list);
-  }
-  const order = new Map<string, number>(harnesses.map((h, i) => [h.id, i]));
-  const harnessById = new Map<string, Harness>(harnesses.map((h) => [h.id, h]));
-  return [...byAgent.entries()]
-    .sort(([a], [b]) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || a.localeCompare(b))
-    .map(([agent, ws]) => {
-      const tightest = ws.reduce((a, b) => {
-        if (b.utilization! !== a.utilization!) return b.utilization! > a.utilization! ? b : a;
-        const ta = a.resets_at ? new Date(a.resets_at).getTime() : Infinity;
-        const tb = b.resets_at ? new Date(b.resets_at).getTime() : Infinity;
-        return tb < ta ? b : a;
-      });
-      const harness = harnessById.get(agent);
-      return {
-        agent,
-        harness,
-        name: harness?.name ?? agent,
-        windows: ws,
-        tightest,
-        leftPct: remainingPct(tightest.utilization!),
-      };
-    });
-}
-
 export function useUsage() {
   return useQuery({ queryKey: ["usage"], queryFn: api.usageSummary, refetchInterval: 10_000, staleTime: 0 });
 }
 
-/**
- * Bottom-left of the nav: one compact row per harness with active usage
- * (icon, remaining %, reset time). Harnesses at 100% or with no usage stay hidden.
- */
+/** The ring tracks the allowance left on the most constrained plan window. */
 export function UsageMeter({ onSettings }: { onSettings: () => void }) {
   const { data: u } = useUsage();
   const { data: config } = useConfig();
   const { data: harnesses = [] } = useHarnesses();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [tip, setTip] = useState<string | null>(null);
+  const toggle = (button: HTMLButtonElement) => {
+    trigger.current = button;
+    setTip(null);
+    setOpen(!open);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -88,7 +46,8 @@ export function UsageMeter({ onSettings }: { onSettings: () => void }) {
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       setOpen(false);
-      ref.current?.querySelector("button")?.focus();
+      trigger.current?.focus();
+      setTip(null);
     };
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", escape);
@@ -98,8 +57,8 @@ export function UsageMeter({ onSettings }: { onSettings: () => void }) {
     };
   }, [open]);
 
-  const groups = useMemo(() => (u ? groupByHarness(liveWindows(u.windows), harnesses) : []), [u, harnesses]);
   if (!u) return null;
+  const groups = groupByHarness(liveWindows(u.windows, Date.now()), harnesses);
 
   const budget = config?.agent.budget;
   const daily = budget?.daily_usd || null;
@@ -111,41 +70,38 @@ export function UsageMeter({ onSettings }: { onSettings: () => void }) {
   const showApiSpend = !sub && u.today_usd >= 0.005;
 
   if (!activeRows.length && !showApiSpend) return null;
+  // Leave room for navigation even in the narrow settings sidebar.
+  const rings = activeRows.length > 3 ? [...activeRows].sort((a, b) => a.leftPct - b.leftPct).slice(0, 2) : activeRows;
+  const extra = activeRows.length - rings.length;
 
   return (
-    <div className="usage" ref={ref}>
-      <button
-        className={cx("usage-chip", open && "active", overDaily && "over")}
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        title="Usage limits and agent spend"
-      >
-        {activeRows.length ? (
-          activeRows.map((g) => {
-            const reset = g.tightest.resets_at ? timeUntil(g.tightest.resets_at) : null;
-            return (
-              <span
-                key={g.agent}
-                className="usage-row"
-                title={`${g.name} · ${labelFor(g.tightest)}: ${g.leftPct}% left${reset ? ` (resets in ${reset})` : ""}`}
-              >
-                <span className="usage-row-icon">
-                  <HarnessIcon harness={g.harness} size={11} />
-                </span>
-                <span className={cx("usage-row-pct", `text-${tone(g.tightest.utilization!)}`)}>
-                  {g.leftPct}%
-                </span>
-                {reset && <span className="usage-row-reset">{reset}</span>}
-              </span>
-            );
-          })
-        ) : (
-          <span className="usage-row usage-row-spend">
-            <span className="usage-row-pct">{money(u.today_usd)}</span>
-            <span className="usage-row-reset">today</span>
-          </span>
-        )}
-      </button>
+    <div className={cx("usage", overDaily && "over")} ref={ref} role="group" aria-label="Usage limits and agent spend">
+      {rings.map(g => {
+        const w = g.tightest;
+        const label = labelFor(w);
+        const reset = w.resets_at ? `Resets in ${timeUntil(w.resets_at)}` : "Reset time unavailable";
+        return <button key={g.agent} className={cx("usage-ring", `tone-${tone(w.utilization!)}`)}
+          aria-label={`${g.name} · ${label} · ${g.leftPct}% left · ${reset}. View all limits and spend`}
+          aria-expanded={open} onClick={e => toggle(e.currentTarget)}
+          onMouseEnter={() => setTip(g.agent)} onMouseLeave={() => setTip(null)}
+          onFocus={() => setTip(g.agent)} onBlur={() => setTip(null)}
+          onKeyDown={e => { if (e.key === "Escape") setTip(null); }}>
+          <svg className="usage-arc" viewBox="0 0 28 28" aria-hidden="true">
+            <circle className="usage-track" cx="14" cy="14" r="12" />
+            <circle cx="14" cy="14" r="12" pathLength="100" strokeLinecap={g.leftPct ? "round" : "butt"}
+              strokeDasharray={`${g.leftPct} 100`} />
+          </svg>
+          <HarnessIcon harness={g.harness} size={13} />
+          {!open && tip === g.agent && <span className="usage-tip" role="tooltip">
+            <span><strong>{g.name}</strong> <b>{g.leftPct}% left</b></span>
+            <span>{label} · {reset}</span>
+          </span>}
+        </button>;
+      })}
+      {extra > 0 && <button className="usage-extra" aria-expanded={open} onClick={e => toggle(e.currentTarget)}
+        aria-label={`Show ${extra} more agents and spend`}>+{extra}</button>}
+      {showApiSpend && <button className="usage-spend" aria-expanded={open} onClick={e => toggle(e.currentTarget)}
+        aria-label={`Spent ${money(u.today_usd)} today. View agent spend`}>{money(u.today_usd)} today</button>}
 
       {open && (
         <div className="usage-pop">

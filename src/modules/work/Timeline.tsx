@@ -2,6 +2,10 @@
 // a workflow ran, a PR linked into its context merged, it was done. Read
 // from the backend's append-only activity log.
 
+import { useMemo } from "react";
+import { useItemContext } from "../../lib/hooks";
+import { PullEventRow } from "./PullEventRow";
+import { pullTimeline, type PullEvent, type ChatJump } from "./chatResults";
 import { useQuery } from "@tanstack/react-query";
 import { cx } from "../../design/components";
 import { Icon } from "../../design/icons";
@@ -50,9 +54,28 @@ function Row({ a }: { a: Activity }) {
   );
 }
 
-export function Timeline({ itemId }: { itemId: string }) {
-  const { data } = useQuery({ queryKey: ["activity", itemId], queryFn: () => api.itemActivity(itemId), staleTime: 0 });
-  if (!data) return <div className="timeline-empty">Loading…</div>;
-  if (!data.length) return <div className="timeline-empty">Nothing recorded yet. Changes, agent sessions and workflow runs show here as they happen.</div>;
-  return <div className="timeline">{data.map((a) => <Row key={`${a.id}-${a.at}`} a={a} />)}</div>;
+export function Timeline({ itemId, events, onJump }: {
+  itemId: string; events: PullEvent[]; onJump: (target: ChatJump) => void;
+}) {
+  const { data: ctx } = useItemContext(itemId);
+  const { data, isError } = useQuery({ queryKey: ["activity", itemId], queryFn: () => api.itemActivity(itemId), staleTime: 0 });
+  const rows = useMemo(() => {
+    const refs = new Map<string, string>();
+    for (const e of ctx?.entries ?? []) if (e.ref_item?.url) refs.set(e.ref_item.id, e.ref_item.url);
+    return pullTimeline(data ?? [], events, refs);
+  }, [data, events, ctx]);
+  if (!data && !isError && !rows.length) return <div className="timeline-empty">Loading…</div>;
+  if (!rows.length && !isError) return <div className="timeline-empty">Nothing recorded yet. Changes, agent sessions and workflow runs show here as they happen.</div>;
+  return <div className="timeline">
+    {isError && <div className="timeline-empty">Couldn’t load item history.</div>}
+    {rows.map(row => {
+      if ("activity" in row) return <Row key={`${row.activity.id}-${row.at}`} a={row.activity} />;
+      const { event } = row;
+      const message = event.message;
+      return <div className="timeline-row" key={`${event.pull.url}-${message}-${event.action}`}>
+        <span className="timeline-dot tone-accent"><Icon name={event.action === "autofix" ? "zap" : "git-pull-request"} size={12} /></span>
+        <PullEventRow event={event} onJump={message == null ? undefined : () => onJump({ message, kind: "pull", text: event.pull.url })} />
+      </div>;
+    })}
+  </div>;
 }

@@ -1,6 +1,7 @@
 // Browser-only stand-in for the Rust backend. Mirrors the demo connector's
 // sample data closely enough to design against.
 
+import { openItem } from "./links";
 import { NOT_HANDLED, withActions, workflowMock } from "./mock-workflows";
 import { queueRuns, queueWorkflowMock } from "./mock-queue-workflows";
 // The same harness metadata the app ships.
@@ -249,6 +250,7 @@ let config: TabConfig = {
   },
   connectors: { demo: { enabled: true, settings: {} }, tab: { enabled: true, settings: {} } },
   agent: {
+    chat_view: "results", brief_replies: true, suggest_replies: true, workflow_ideas: true,
     budget: { daily_usd: 10, monthly_usd: null, per_turn_usd: null, ranker_plan_cap: 0.8 }, kind: "claude_code", command: null, model: null, workdir: "C:\\Users\\vince\\code", permission_mode: "auto", strict: true },
   mcp: { port: 47821, token: "mock-token" },
   storage: { keep_days: 7, max_gb: 5 },
@@ -336,6 +338,12 @@ export const mockApi = {
       const wf = workflowMock(cmd, args, { items: () => items, connectors: () => connectors, emit });
       if (cmd === "workflow_runs" && Array.isArray(wf) && !args.workflowId)
         return [...wf, ...queueRuns(items)].sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, args.limit ?? 50);
+      if (cmd === "item_activity" && Array.isArray(wf)) {
+        return [...wf, ...contexts.filter(c => c.item_id === args.id).map((c, i) => ({
+          id: -1 - i, item_id: args.id, at: c.created_at, kind: "linked", title: c.title, by: c.added_by, via: null,
+          detail: { section: c.section, url: c.url, ref_item_id: c.ref_item?.id },
+        }))].sort((a, b) => a.at.localeCompare(b.at));
+      }
       if (wf !== NOT_HANDLED) return wf;
       const mcp = mcpHandle(cmd, args);
       if (mcp !== NOT_HANDLED) return mcp;
@@ -667,7 +675,7 @@ export const mockApi = {
         }
         case "done_guards": return [];
         case "autofix_list": return mockAutofix.filter((w) => w.item_id === args.itemId);
-        case "autofix_set": return mockWatch(args.itemId, args.url, { enabled: args.on, dismissed: false, last: args.on ? "Gave the agent 1 problem" : null });
+        case "autofix_set": return mockWatch(args.itemId, args.url, { enabled: args.on, dismissed: false, checked_at: new Date().toISOString(), last: args.on ? "Watching comments, CI and conflicts" : null });
         case "autofix_dismiss": return mockWatch(args.itemId, args.url, { dismissed: args.dismissed, ...(args.dismissed ? { enabled: false } : {}) });
         case "context_status": return Object.fromEntries((args.ids as string[]).flatMap((id) => (mockContextStatus[id] ? [[id, mockContextStatus[id]]] : [])));
         case "mark_done": return setState(args.id, "done");
@@ -1374,10 +1382,10 @@ function chatsOf(itemId: string) {
 const messages: SessionMessage[] = [];
 let msgId = 1;
 
-function createTask(title: string, body: string | null, projectId: string | null = null): QueueItem {
+function createTask(title: string, body: string | null, projectId: string | null = null, id = `task-${Date.now()}`): QueueItem {
   const now = new Date().toISOString();
   const item: QueueItem = {
-    id: `task-${Date.now()}`, source: "tab", external_id: String(Date.now()), kind: "tab.task", title, body, url: null, actor: "you", context: "tab",
+    id, source: "tab", external_id: String(Date.now()), kind: "tab.task", title, body, url: null, actor: "you", context: "tab",
     occurred_at: now, blocks: [], entities: [], metadata: {}, state: "open", snoozed_until: null, project_id: projectId, created_at: now, updated_at: now,
     ranking: { score: 70, base_score: 70, ai_adjustment: null, urgency: "today", reason: "A task you created", ranked_by: "rules", fired: ["kind tab.task = 70"] },
   };
@@ -1386,8 +1394,8 @@ function createTask(title: string, body: string | null, projectId: string | null
   return item;
 }
 
-function post(session: Session, role: SessionMessage["role"], kind: SessionMessage["kind"], content: string, meta: unknown = null) {
-  const m: SessionMessage = { id: msgId++, session_id: session.id, role, kind, content, meta, created_at: new Date().toISOString() };
+function post(session: Session, role: SessionMessage["role"], kind: SessionMessage["kind"], content: string, meta: unknown = null, at = new Date().toISOString()) {
+  const m: SessionMessage = { id: msgId++, session_id: session.id, role, kind, content, meta, created_at: at };
   messages.push(m);
   emit({ type: "session_message", message: m });
 }
@@ -1442,15 +1450,67 @@ function simulateTurn(session: Session, item: QueueItem, text: string, attachmen
  * of the chat on tabqueue.com.
  */
 const showcasePulls: Record<string, LinkSummary> = {
+  "acme/payments#506": { title: "Retry payment capture with idempotency keys", state: "open", author: "dana-k", checks: "failing", updated_at: ago(1), merge_state: "unstable", review_decision: "review_required", open_threads: 1, additions: 29, deletions: 4 },
+  "acme/payments#504": { title: "Add jitter to retry backoff", state: "open", author: "dana-k", checks: "passing", updated_at: ago(3), merge_state: "dirty", additions: 5, deletions: 0 },
+  "acme/payments#499": { title: "Cover capture timeouts in tests", state: "merged", author: "dana-k", checks: "passing", updated_at: ago(29), additions: 6, deletions: 0 },
   "acme/payments#488": { title: "Cut cart cache TTL to 5s for price freshness", state: "merged", author: "marco-r", checks: "passing", updated_at: ago(70) },
   "acme/payments#493": { title: "Restore cart cache TTL behind cart_cache_ttl flag", state: "open", author: "you", checks: "pending", updated_at: ago(1), merge_state: "blocked", review_decision: "review_required", open_threads: 0 },
 };
 
 function showcase() {
-  const item = items.find((i) => i.title.includes("#incident-checkout"));
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get("showcase") === "pulls") {
+    const item = createTask("Make payment retries safe", null, null, "demo-pulls");
+    item.created_at = ago(34);
+    items = [...items.filter(i => i !== item), item];
+    const session: Session = { id: "sess-pulls", item_id: item.id, agent: "claude_code", agent_session_id: "demo-pulls", title: item.title, status: "needs_input", cwd: "~/src/payments", created_at: ago(33), updated_at: ago(1) };
+    sessions.push(session);
+    const url = "https://github.com/acme/payments/pull/";
+    contexts.push({ id: "demo-backoff", item_id: item.id, section: "context", pinned: true, ref_item: null, url: url + "504", title: "Backoff helper", summary: null, added_by: "agent", created_at: ago(3) });
+    post(session, "user", "text", "Can you cover timeouts and make sure retrying a capture never charges twice?", null, ago(33));
+    post(session, "assistant", "text", "The timeout test is merged. " + url + "499", null, ago(28));
+    post(session, "assistant", "tool", "Open PR", { tool: "Bash", input: { command: "gh pr create" } }, ago(2));
+    post(session, "tool", "tool_result", url + "506", null, ago(2));
+    post(session, "assistant", "text", [
+      "The capture change is up for review. I split the backoff helper into a separate PR so other callers can reuse it.",
+      url + "504", url + "506/files",
+      "Decision: Every retry uses the same idempotency key.",
+      "Question: Should we cap retries at three attempts or four?",
+    ].join("\n\n"));
+    queueMicrotask(() => openItem(item.id));
+    return;
+  }
+  const results = import.meta.env.DEV && new URLSearchParams(location.search).get("showcase") === "results";
+  const item = results ? createTask("Prototype the project overview", null, null, "demo-results") : items.find((i) => i.title.includes("#incident-checkout"));
   if (!item) return;
   const session: Session = { id: "sess-showcase", item_id: item.id, agent: "claude_code", agent_session_id: "4f1c-showcase", title: "Checkout latency after the 14:10 deploy", status: "working", cwd: "~/src/payments", created_at: ago(6), updated_at: ago(0) };
   sessions.push(session);
+  // A finished handoff for previewing Results and Transcript side by side.
+  if (results) {
+    // Keep the sample workflow runs on the original demo items.
+    items = [...items.filter(i => i !== item), item];
+    for (const id of ["plan-hub", "plan-p2"]) {
+      const ref = items.find(i => i.id === id)!;
+      const pinned = id === "plan-hub";
+      contexts.push({ id: "demo-" + id, item_id: item.id, section: pinned ? "context" : "found", pinned, ref_item: ref, url: null,
+        title: ref.title, summary: pinned ? "Original design brief" : "Resource search", added_by: "agent", created_at: ago(5) });
+    }
+    sessions.push({ ...session, id: "demo-p2", item_id: "plan-p2", title: "Index resources", updated_at: ago(2) });
+    queueMicrotask(() => openItem(item.id));
+    session.title = item.title;
+    session.status = "needs_input";
+    post(session, "user", "text", "Show me the project overview and a compact status widget.");
+    post(session, "assistant", "text", "I’ll check the current layout and make a smaller version of the status panel.");
+    post(session, "assistant", "tool", "Read ProjectDashboard.tsx", { tool: "Read", input: { file_path: "ProjectDashboard.tsx" } });
+    post(session, "tool", "tool_result", "Project dashboard");
+    post(session, "assistant", "text", [
+      "I tried two layouts for the project overview. The first kept every thread expanded, which pushed the review queue off screen. The second put counts at the top and kept the list short.",
+      "![Project overview](/docs/projects-hub/home.png)",
+      "```html\n<style>body{margin:32px;background:#151820;color:#f0f3fb;font:15px system-ui}section{padding:26px;border-radius:18px;background:#222733;max-width:350px}h2{margin:0 0 20px;font-size:20px}p{display:flex;justify-content:space-between;border-top:1px solid #3b404b;padding:12px 0;margin:0}b{color:#91c6ff}</style><section><h2>Project overview</h2><p>Needs your input<b>3</b></p><p>In progress<b>6</b></p><p>Ready for review<b>2</b></p></section>\n```",
+      "Decision: Grouped threads by status.",
+      "Question: Should completed threads stay visible?",
+    ].join("\n\n"));
+    return;
+  }
   const tool = (content: string, name: string, input: unknown, result?: string) => {
     post(session, "assistant", "tool", content, { tool: name, input });
     if (result !== undefined) post(session, "tool", "tool_result", result);
@@ -1617,7 +1677,7 @@ function samplePull(repo: string, number: number): PullReview {
   const bigLines = Array.from({ length: 3000 }, (_, i) => `export const entry${i} = { id: ${i}, label: "ledger entry ${i}", amount: ${(i * 37) % 1000} };`);
   const bigAfter = bigLines.map((l, i) => (i % 150 === 75 ? l.replace("ledger entry", "settled entry") : l));
   bigAfter.splice(1500, 0, "// settled entries are archived monthly", "export const ARCHIVE_AFTER_DAYS = 30;");
-  return {
+  const pr: PullReview = {
     repo, number, node_id: "sample", title: "Retry payment capture with idempotency keys",
     body: "Captures sometimes time out on Stripe's side and we drop the charge.\n\nThis retries timeouts and connection resets up to four times with jittered backoff, and sends an idempotency key so a retry can't double-capture.\n\n- `capture()` retries transient errors\n- new `backoff()` helper\n- test for the retry path",
     author: "dana-k", author_avatar: null, url: `https://github.com/${repo}/pull/${number}`,
@@ -1652,4 +1712,21 @@ function samplePull(repo: string, number: number): PullReview {
     ],
     sample: true,
   };
+  const summary = showcasePulls[`${repo}#${number}`];
+  if (summary && [499, 504, 506].includes(number)) {
+    pr.files = number === 506 ? pr.files.slice(0, 3) : [pr.files[number === 504 ? 1 : 2]];
+    pr.additions = summary.additions!;
+    pr.deletions = summary.deletions!;
+    if (number !== 506) {
+      pr.title = pr.body = summary.title;
+      pr.threads = [];
+      pr.head_ref = number === 504 ? "dana/backoff" : "dana/test-capture";
+      pr.state = number === 504 ? "open" : "merged";
+      pr.mergeable = number === 504 ? "conflicting" : "mergeable";
+      pr.merge_state = summary.merge_state ?? "clean";
+      pr.review_decision = null;
+      pr.checks = { state: "success", runs: pr.checks.runs.filter(r => r.conclusion === "success") };
+    }
+  }
+  return pr;
 }

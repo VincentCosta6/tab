@@ -56,7 +56,10 @@ export const queryClient = new QueryClient({
 });
 
 const persister = createSyncStoragePersister({
-  storage: typeof window === "undefined" ? undefined : safeStorage(),
+  // Showcase fixtures are rebuilt on every load. Never mix their IDs and
+  // context with a previous browser session's cached queue.
+  storage: typeof window === "undefined" || (import.meta.env.DEV && new URLSearchParams(location.search).has("showcase"))
+    ? undefined : safeStorage(),
   key: "tab.query-cache",
   throttleTime: 1000,
   // localStorage holds about 5 MB. Past that every write failed and the saved
@@ -72,7 +75,8 @@ const persister = createSyncStoragePersister({
  * harness list is built into the app and never goes stale, so a saved copy
  * from an older build would hide agents added since (Antigravity) for good.
  */
-const PERSIST_SKIP = new Set(["project-items", "context-status", "workflow-run-view", "stream", "pressure", "search-index", "workflow-issues", "app-version", "app-update", "chat", "chats", "file", "pull", "image", "harnesses"]);
+// Config and server info both contain the local MCP bearer token.
+const PERSIST_SKIP = new Set(["config", "mcp", "context-search", "project-items", "context-status", "workflow-run-view", "stream", "pressure", "search-index", "workflow-issues", "app-version", "app-update", "chat", "chats", "file", "pull", "image", "harnesses"]);
 const persisted = (key: readonly unknown[]) =>
   !PERSIST_SKIP.has(String(key[0])) && !(key[0] === "items" && key[2]);
 
@@ -88,7 +92,7 @@ function safeStorage(): Storage | undefined {
 }
 
 /** Bump when cached shapes change so old caches are dropped. */
-const CACHE_VERSION = "5";
+const CACHE_VERSION = "6";
 
 export const keys = {
   items: (state: string, query: string) => ["items", state, query] as const,

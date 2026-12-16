@@ -1,0 +1,69 @@
+/* Keep the list in reach while reading previous turns. */
+.chat-pulls {
+  flex: none;
+  width: calc(100% - 2 * var(--space-6));
+  max-width: 780px;
+  margin: 0 auto var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  container-type: inline-size;
+  font-size: var(--text-sm);
+  overflow: hidden;
+}
+.chat-pulls button { display: flex; align-items: center; color: inherit; font: inherit; border: 0; background: none; cursor: pointer; }
+.pull-list-head { display: flex; flex-wrap: wrap; }
+.chat-pulls .pull-more { color: var(--fg-muted); padding: 7px 11px; font-size: var(--text-xs); }
+.chat-pulls .pull-more:hover { color: var(--fg); }
+.chat-pulls .pull-list-heading { flex: 1 0 auto; gap: 6px; padding: 7px 11px; font-weight: 550; font-size: var(--text-xs); }
+.pull-list-heading > svg, .pull-list-heading > span { color: var(--fg-muted); }
+.pull-list-heading .pull-watching { display: flex; gap: 4px; align-items: center; margin-left: auto; color: var(--tone-accent-fg); }
+.pull-rows { max-height: min(24vh, 220px); overflow-y: auto; overscroll-behavior: contain; }
+.pull-row { position: relative; display: flex; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 0 11px; }
+.pull-row.can-hide { padding-right: 28px; }
+.chat-pulls .pull-hide { position: absolute; right: 4px; top: calc(50% - 10px); width: 20px; height: 20px; padding: 0; justify-content: center; background: var(--bg-hover); color: var(--fg-muted); border-radius: var(--radius-sm); opacity: 0; pointer-events: none; }
+.pull-row:hover .pull-hide, .pull-row:focus-within .pull-hide, .pull-hide.restore { opacity: 1; pointer-events: auto; }
+.chat-pulls .pull-hide:hover { color: var(--fg); background: var(--bg-sunken); }
+.pull-row:hover, .chat-pulls .pull-list-heading:hover { background: var(--bg-hover); }
+.chat-pulls .pull-open { flex: 1; min-width: 0; padding: 8px 0; gap: 9px; text-align: left; }
+.pull-content { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.pull-icon { color: var(--tone-fg); flex: none; align-self: flex-start; margin-top: 1px; }
+.pull-title, .pull-repo, .pull-note { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pull-title { font-weight: 500; }
+.pull-meta, .pull-changes, .pull-signal { display: flex; align-items: center; gap: 5px; color: var(--fg-muted); font-size: var(--text-xs); white-space: nowrap; }
+.pull-meta { gap: 10px; flex-wrap: wrap; row-gap: 3px; font-variant-numeric: tabular-nums; }
+.pull-signal { color: var(--tone-fg); font-weight: 500; }
+.pull-lines { color: var(--tone-danger-fg); }
+.pull-lines b { font-weight: 500; color: var(--tone-success-fg); }
+.pull-open:hover .pull-changes { color: var(--tone-accent-fg); }
+.chat-pulls .pull-autofix { gap: 6px; margin-left: 14px; padding: 7px 0; font-size: var(--text-xs); color: var(--fg-muted); }
+.pull-autofix[aria-checked=true], .pull-autofix:hover { color: var(--tone-accent-fg); }
+.pull-switch { display: flex; align-items: center; width: 23px; height: 14px; padding: 2px; background: var(--fg-muted); border-radius: 9px; }
+.pull-switch::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: white; }
+.pull-autofix[aria-checked=true] .pull-switch { background: var(--accent-solid); justify-content: flex-end; }
+.pull-note { flex-basis: 100%; margin: -3px 0 7px 24px; font-size: var(--text-xs); color: var(--fg-muted); }
+.pull-note.text-danger { color: var(--tone-danger-fg); }
+@container (max-width: 480px) {
+  .pull-changes span, .pull-lines { display: none; }
+  .pull-meta { gap: 2px 7px; }
+  .chat-pulls .pull-autofix { margin-left: 10px; }
+}
+@container (max-width: 330px) {
+  .chat-pulls .pull-autofix { flex-direction: column; gap: 3px; }
+}
+dialog.chat-review { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; margin: 0; border: 0; overflow: hidden; background: var(--bg-raised); color: var(--fg); }
+.os-windows dialog.chat-review { height: calc(100% - 46px); }
+
+/* A small event at the source turn. Controls live in the PR list. */
+.pull-events { display: grid; gap: 4px; min-width: 0; }
+.pull-event { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: var(--fg-muted); font-size: var(--text-xs); min-width: 0; }
+.pull-event button { display: inline-flex; align-items: center; gap: 7px; border: 0; padding: 3px 0; font: inherit; color: inherit; background: transparent; min-width: 0; cursor: pointer; }
+.pull-event button:hover, .pull-event button:hover strong { color: var(--tone-accent-fg); }
+.pull-event-link > svg { flex: none; }
+.pull-event-link strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-weight: 500; }
+.pull-event time { color: var(--fg-subtle); white-space: nowrap; }
+.pull-event .pull-event-jump { margin-left: auto; }
+.timeline .pull-event-link > svg { display: none; }
+.timeline .pull-event-link { font-size: var(--text-sm); }
+.timeline .pull-event-link strong { font-size: inherit; }
+.timeline .pull-event { grid-column: 2; }

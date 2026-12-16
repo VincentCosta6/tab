@@ -386,7 +386,7 @@ function withCsp(html: string): string {
  * but it can't touch tab's window, storage, cookies or the Tauri bridge, open
  * popups, navigate tab, or submit forms. The CSP keeps it off the network.
  */
-function HtmlFrame({ html, title }: { html: string; title: string }) {
+export function HtmlFrame({ html, title }: { html: string; title: string }) {
   const doc = useMemo(() => withCsp(html), [html]);
   return (
     <iframe

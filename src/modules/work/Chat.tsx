@@ -7,9 +7,12 @@ import { FilePreview } from "../../design/FileStage";
 import { ImageThumb, Markdown, MarkdownFiles } from "../../design/markdown";
 import { RichMarkdown } from "../../design/richMarkdown";
 import { fileName, isImagePath, saveAttachment } from "../../lib/images";
-import { filesInText, isShowable } from "../../lib/threadFiles";
+import { filesInText, isShowable, pairTools, writtenOutput } from "../../lib/threadFiles";
 import { useStage } from "../../lib/stage";
 import { sessionLook } from "../shell/AppHeader";
+import { Results, ViewPicker } from "./Results";
+import { PullEventRow } from "./PullEventRow";
+import { chatPulls, chatResult, type ChatJump, type ChatPulls, type PullEvent } from "./chatResults";
 import { AgentNotice } from "./AgentNotice";
 import { ContextMeter } from "./ContextMeter";
 import { CompactedDivider } from "../projects/Compaction";
@@ -30,7 +33,7 @@ export function openOnboarding() {
 }
 
 import { openItem, openLink } from "../../lib/links";
-import { LinkBar } from "./LinkBar";
+import { LinkBar, SessionPulls } from "./LinkBar";
 import { noteAgentActivity } from "./optimistic";
 export { openItem, takePendingOpen } from "../../lib/links";
 
@@ -58,11 +61,13 @@ function suggestions(item: QueueItem): string[] {
 }
 
 /** The chat for one item. Its first message starts a session; later ones resume it. */
+export type ChatMode = "results" | "transcript";
+
 /**
  * The chat for one item. With `body`, that replaces the transcript (e.g. an
  * email being read) and `onSent` fires after a message goes out.
  */
-export function ChatView({ item, body, showBody = true, onSent, focus }: { item: QueueItem; body?: React.ReactNode; showBody?: boolean; onSent?: () => void; focus?: number }) {
+export function ChatView({ item, body, showBody = true, onSent, focus, jump, pulls, mode }: { mode: ChatMode; pulls: ChatPulls; jump?: ChatJump; item: QueueItem; body?: React.ReactNode; showBody?: boolean; onSent?: () => void; focus?: number }) {
   const { data: chat } = useChat(item.id);
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +114,7 @@ export function ChatView({ item, body, showBody = true, onSent, focus }: { item:
     <div className="chat">
       {/* The body stays mounted while hidden, so switching back doesn't reload it. */}
       {body && <div className="chat-body" hidden={!showBody}>{body}</div>}
-      {(!body || !showBody) && <Transcript chat={chat} suggestions={suggestions(item)} onSuggest={send} onSend={send}
+      {(!body || !showBody) && <Transcript chat={chat} itemMode={mode} itemPulls={pulls} jump={jump} suggestions={suggestions(item)} onSuggest={send} onSend={send}
         intro={item.body && item.body !== item.title && (
           <div className="chat-excerpt">
             {item.actor && <strong>{item.actor}</strong>}
@@ -117,7 +122,7 @@ export function ChatView({ item, body, showBody = true, onSent, focus }: { item:
           </div>
         )} />}
       {error && <div className="chat-error"><Icon name="x-circle" size={14} /> {error}</div>}
-      <LinkBar itemId={item.id} />
+      <LinkBar key={`pulls:${item.id}`} item={item} urls={pulls.urls} />
       <Composer key={item.id} draftKey={`item:${item.id}`} chat={chat} onSend={send} onShell={shell} placeholder={`Ask about this, or tell the agent what to do…`} autoFocus={focus} />
     </div>
   );
@@ -128,7 +133,7 @@ export function ChatView({ item, body, showBody = true, onSent, focus }: { item:
  * device's name, and a dot for whether it's connected (the rest on hover).
  * Nothing for a chat on this computer: that's the default, and always live.
  */
-export function DevicePill({ session }: { session: Session }) {
+function DevicePill({ session }: { session: Session }) {
   const hub = useQuery({ queryKey: ["hub-status"], queryFn: api.hubStatus, refetchInterval: 5000 });
   const runners = useQuery({ queryKey: ["runners"], queryFn: api.runners, refetchInterval: 30_000 });
   const l = sessionLook(session, runners.data ?? [], hub.data ?? null);
@@ -146,9 +151,9 @@ export function DevicePill({ session }: { session: Session }) {
  * What protects this chat: green "Sandboxed" where the OS enforces it, amber
  * "Limited sandbox" where it can't (Windows), nothing when it's off.
  */
-export function SandboxPill() {
+function SandboxPill({ compact }: { compact: boolean }) {
   const { data } = useQuery({ queryKey: ["sandbox"], queryFn: api.sandboxStatus, staleTime: 60_000 });
-  if (!data?.enabled) return null;
+  if (!data?.enabled || (compact && data.enforced)) return null;
   const github = "gh and git reach GitHub through tab with your GitHub connection; force pushes (except to a branch this chat created), merges and deletes ask you first.";
   return (
     <span className={cx("sandbox-pill", !data.enforced && "limited")} title={`${data.summary} ${github}`}>
@@ -162,7 +167,7 @@ export function SandboxPill() {
  * "Not strict" when strict is on but this agent can't be held to it,
  * nothing when it's off.
  */
-export function StrictPill({ kind }: { kind?: AgentKind | null }) {
+function StrictPill({ kind, compact }: { kind?: AgentKind | null; compact: boolean }) {
   const { data: config } = useConfig();
   const { data: harnesses } = useHarnesses();
   const agent = config?.agent;
@@ -170,6 +175,7 @@ export function StrictPill({ kind }: { kind?: AgentKind | null }) {
   if (!agent || !harness || agent.strict === false) return null;
   // Its adapter can't keep your setup out.
   const remote = !harness.capabilities.strict;
+  if (compact && !remote) return null;
   const title = remote
     ? `Strict mode is on, but tab can't control what ${harness.name} loads here.`
     : "Strict mode: this chat loads only tab's connections. Your personal MCP servers, connectors, plugins, hooks and user settings stay out; the repo's own config still loads. If anything else loads, tab stops the turn.";
@@ -180,13 +186,32 @@ export function StrictPill({ kind }: { kind?: AgentKind | null }) {
   );
 }
 
-export function AgentStatus({ chat }: { chat: Chat | undefined }) {
+/** The closed item header shows active work, remote execution and limits on protection. */
+export function ItemSession({ chat, onExpand }: { chat?: Chat; onExpand?: () => void }) {
+  const compact = !!onExpand;
+  const details = <>
+    {chat?.session && <DevicePill session={chat.session} />}
+    <SandboxPill compact={compact} />
+    <StrictPill kind={chat?.session?.agent} compact={compact} />
+  </>;
+  return <>
+    <AgentStatus chat={chat} compact={compact} />
+    {onExpand ? <button className="item-warnings" title="Session information" onClick={onExpand}>{details}</button> : details}
+  </>;
+}
+
+export function AgentStatus({ chat, compact }: { chat: Chat | undefined; compact?: boolean }) {
   const { data: harnesses = [] } = useHarnesses();
   const s = chat?.session;
   if (!s) return null;
   const harness = harnesses.find((h) => h.id === s.agent);
   const status: SessionStatus = chat.approvals.length ? "needs_input" : s.status;
   const text = { idle: "Idle", working: "Working…", needs_input: "Needs you", monitoring: "Monitoring", failed: "Failed" }[status];
+  if (compact) return status === "idle" ? null : (
+    <span className={cx("item-agent", `agent-${status}`)} title={`${harness?.name ?? s.agent} · ${text}`} aria-label={text}>
+      <i aria-hidden="true" /><span>{text}</span>
+    </span>
+  );
   return (
     <span className={cx("agent-status", `agent-${status}`)}>
       <HarnessIcon harness={harness} size={12} />
@@ -198,34 +223,40 @@ export function AgentStatus({ chat }: { chat: Chat | undefined }) {
 /** Chat turns drawn at a time. */
 const TURN_PAGE = 30;
 
-export function Transcript({ chat, suggestions, onSuggest, onSend, intro }: { chat: Chat | undefined; suggestions?: string[]; onSuggest?: (s: string) => void; onSend?: (text: string) => void; intro?: React.ReactNode }) {
-  const stream = useStream(chat?.session?.id);
+export function Transcript({ chat, suggestions, onSuggest, onSend, intro, jump, itemPulls, itemMode }: { itemMode?: ChatMode; itemPulls?: ChatPulls; jump?: ChatJump; chat: Chat | undefined; suggestions?: string[]; onSuggest?: (s: string) => void; onSend?: (text: string) => void; intro?: React.ReactNode }) {
+  const { data: config } = useConfig();
+  const [override, setOverride] = useState<{ id?: string; view: "results" | "transcript" }>();
+  const id = chat?.session?.id;
+  const view = itemMode || (override?.id === id && override?.view) || config?.agent.chat_view || "results";
+  const compact = view === "results";
+  const stream = useStream(id, compact);
   // Follows new output while the person is at the bottom, and lets go as
   // soon as they scroll up to read, mid-stream included.
-  const { scrollRef: box, contentRef, scrollToBottom } = useStickToBottom({ initial: "instant", resize: "instant" });
+  const { scrollRef: box, contentRef, scrollToBottom, stopScroll } = useStickToBottom({ initial: "instant", resize: "instant" });
   const messages = chat?.messages ?? [];
-  const results = new Map<number, SessionMessage>();
-  // Pair each tool call with its result: by id when the agent ran several at once, else the one that follows it.
-  const byUseId = new Map<string, SessionMessage>();
-  messages.forEach((m) => m.kind === "tool_result" && m.meta?.tool_use_id && byUseId.set(m.meta.tool_use_id, m));
-  messages.forEach((m, i) => {
-    if (m.kind !== "tool") return;
-    const r = (m.meta?.id && byUseId.get(m.meta.id)) || (messages[i + 1]?.kind === "tool_result" && !messages[i + 1].meta?.tool_use_id ? messages[i + 1] : undefined);
-    if (r) results.set(m.id, r);
-  });
+  const results = useMemo(() => pairTools(messages), [messages]);
+  const pulls = useMemo(() => itemPulls ?? chatPulls(messages, results), [itemPulls, messages, results]);
+  const events = useMemo(() => {
+    const map = new Map<number, PullEvent[]>();
+    for (const e of pulls.events) {
+      // Autofix already has a native card at this exact message.
+      if (e.message == null || e.action === "autofix") continue;
+      const list = map.get(e.message) ?? [];
+      list.push(e);
+      map.set(e.message, list);
+    }
+    return map;
+  }, [pulls]);
   const paired = new Set(results.values());
   // Several password cards for one connection: show only the newest.
   const newestCard = new Map<string, number>();
   messages.forEach((m) => m.kind === "secret_request" && newestCard.set(m.meta?.connector_id, m.id));
-  messages.forEach((m) => {
-    if (m.kind === "secret_request" && newestCard.get(m.meta?.connector_id) !== m.id) m.meta = { ...m.meta, superseded: true };
-  });
 
   const base = chat?.session?.cwd ?? null;
   // Claude Code keeps a checkpoint per message; going back needs the turn over.
   const rewindable = chat?.session?.agent === "claude_code" && !chat.running;
   const folded = useMemo(() => foldedTexts(messages, !!chat?.running), [messages, chat?.running]);
-  const turns = useMemo(() => splitTurns(messages, base), [messages, base]);
+  const turns = useMemo(() => splitTurns(messages, base, results), [messages, base, results]);
 
   // Draw the latest turns only; earlier ones come in as the person scrolls up.
   // Every message costs DOM, and a long chat held hundreds of MB.
@@ -237,6 +268,10 @@ export function Transcript({ chat, suggestions, onSuggest, onSend, intro }: { ch
     heightBefore.current = box.current?.scrollHeight ?? 0;
     setDrawnTurns((n) => n + TURN_PAGE);
   };
+  // Streaming deltas update the progress line, not the saved turns.
+  const visible = useMemo(() => turns.slice(hidden).map(t => ({
+    turn: t, result: compact ? chatResult(t.messages, results, folded) : null,
+  })), [turns, hidden, compact, results, folded]);
   // Keep what the person was reading in place as turns are added above it.
   useLayoutEffect(() => {
     const el = box.current;
@@ -251,7 +286,36 @@ export function Transcript({ chat, suggestions, onSuggest, onSend, intro }: { ch
     if (ownId != null) void scrollToBottom("instant");
   }, [ownId, scrollToBottom]);
 
-  if (!messages.length && !stream)
+  // A context jump can land before the first drawn page. Load that page
+  // once, then let the person scroll freely even as new messages arrive.
+  const visited = useRef<ChatJump | undefined>(undefined);
+  useEffect(() => {
+    if (!jump || visited.current === jump) return;
+    const at = turns.findIndex(t => t.messages.some(m => m.id === jump.message));
+    if (at < 0) return;
+    if (at < hidden) {
+      setDrawnTurns(turns.length - at);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const answer = box.current?.querySelector<HTMLElement>(`[data-message="${jump.message}"]`);
+      const turn = box.current?.querySelector<HTMLElement>(`[data-result="${turns[at].messages[0].id}"]`);
+      const section = turn?.querySelector<HTMLElement>(jump.kind === "html" ? ".result-html" : `.result-points.${jump.kind}`);
+      const point = Array.from(section?.querySelectorAll("div") ?? []).find(el => el.textContent === jump.text);
+      const event = jump.kind === "pull" ? Array.from(box.current?.querySelectorAll<HTMLElement>(`[data-pull-message="${jump.message}"]`) ?? [])
+        .find(el => el.dataset.pullUrl?.toLowerCase() === jump.text.toLowerCase()) : null;
+      const target = event ?? answer ?? point ?? section ?? turn;
+      if (!target) return;
+      visited.current = jump;
+      stopScroll();
+      target.scrollIntoView({ block: "center" });
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        target.animate([{ background: "var(--tone-accent-bg)" }, { background: "transparent" }], 1300);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump, turns, hidden, stopScroll, box]);
+
+  if (!messages.length && !stream && !chat?.approvals.length)
     return (
       <div className={cx("transcript empty-chat", suggestions && "chat-start")}>
         {intro}
@@ -273,29 +337,56 @@ export function Transcript({ chat, suggestions, onSuggest, onSend, intro }: { ch
       if (hidden && e.currentTarget.scrollTop < 400) showEarlier();
     }}>
       <div className="transcript-content" ref={contentRef}>
-      <div className="transcript-head"><AgentStatus chat={chat} /></div>
+      {!itemMode && <div className="transcript-head">
+        <AgentStatus chat={chat} />
+        <ViewPicker view={view} onChange={v => setOverride({ id, view: v })} />
+      </div>}
       {hidden > 0 && (
         <div className="transcript-earlier">
           <Button variant="ghost" size="sm" onClick={showEarlier}>Show {Math.min(hidden, TURN_PAGE)} earlier turn{Math.min(hidden, TURN_PAGE) === 1 ? "" : "s"} of {hidden}</Button>
         </div>
       )}
-      {turns.slice(hidden).map((t) => (
-        <Fragment key={t.messages[0].id}>
-          {groupTools(t.messages, paired, folded).map((g) =>
-            Array.isArray(g)
-              ? <ToolGroup key={g[0].id} calls={g} results={results} />
-              : <MessageView key={g.id} m={g} result={results.get(g.id)} onSend={onSend} rewind={rewindable && chat?.session ? chat.session.id : undefined} />,
-          )}
-          {t.files.length > 0 && <TurnFiles paths={t.files} />}
-        </Fragment>
-      ))}
+      {visible.map(({ turn: t, result }) => {
+        const running = !!chat?.running && t === turns[turns.length - 1];
+        const files = t.files.length ? <TurnFiles paths={t.files} /> : null;
+        const rows = groupTools(t.messages, paired, folded);
+        const renderEvents = (group: SessionMessage[]) => {
+          const entries = group.flatMap(m => events.get(m.id) ?? []);
+          return entries.length > 0 && <div className="pull-events">
+            {entries.map(event => <PullEventRow key={event.pull.url} event={event} />)}
+          </div>;
+        };
+        const render = (g: SessionMessage | SessionMessage[]) => {
+          if (Array.isArray(g)) return <ToolGroup key={g[0].id} calls={g} results={results} />;
+          if (g.kind === "secret_request" && newestCard.get(g.meta?.connector_id) !== g.id) return null;
+          return <MessageView key={g.id} m={g} result={results.get(g.id)} onSend={onSend} rewind={rewindable ? id : undefined} />;
+        };
+        // Only collapse the model's text and tool activity. Questions, errors,
+        // approvals, user messages and system notices keep their native cards.
+        const detail = (g: SessionMessage | SessionMessage[]) => Array.isArray(g)
+          || g.kind === "tool_result" || (g.role === "assistant" && g.kind === "text");
+        const details = compact ? rows.filter(detail) : [];
+        return <Fragment key={t.messages[0].id}>
+          {result ? <>
+            {rows.filter(g => !detail(g)).map(render)}
+            {renderEvents(t.messages)}
+            {(details.length > 0 || files) && <Results data={result} turnId={t.messages[0].id}
+              reveal={jump && t.messages.some(m => m.id === jump.message) ? jump.kind : undefined}
+              files={files} details={details.map(render)} running={running} />}
+          </> : <>{rows.map(row => {
+            const group = Array.isArray(row) ? row : [row];
+            return <Fragment key={group[0].id}>{render(row)}{renderEvents(group)}</Fragment>;
+          })}{files}</>}
+        </Fragment>;
+      })}
       {/* The reply being written, until it's stored as a message. */}
-      {stream && <div className="msg msg-assistant msg-streaming"><RichMarkdown text={stream} streaming /></div>}
+      {!compact && stream && <div className="msg msg-assistant msg-streaming"><RichMarkdown text={stream} streaming /></div>}
       {chat?.approvals.map((a) => <ApprovalCard key={a.id} approval={a} />)}
       {chat?.running && chat.session && <SteerWait messages={messages} results={results} sessionId={chat.session.id} />}
-      <ProgressBar messages={messages} results={results} running={!!chat?.running} folded={folded} writing={!!stream} />
+      {(!compact || chat?.running) && <ProgressBar messages={messages} results={results} running={!!chat?.running} folded={folded} writing={!!stream} compact={compact} />}
       </div>
     </div>
+    {compact && !itemPulls && <SessionPulls urls={pulls.urls} />}
     </MarkdownFiles.Provider>
   );
 }
@@ -494,11 +585,11 @@ function agentSteps(messages: SessionMessage[], results: Map<number, SessionMess
  * under way spins, so "Working" shows only when none is (at the foot of the
  * list, where the work is), never as a second spinner beside a step's.
  */
-function ProgressBar({ messages, results, running, folded, writing }: { messages: SessionMessage[]; results: Map<number, SessionMessage>; running: boolean; folded: Set<number>; writing: boolean }) {
+function ProgressBar({ messages, results, running, folded, writing, compact }: { compact: boolean; messages: SessionMessage[]; results: Map<number, SessionMessage>; running: boolean; folded: Set<number>; writing: boolean }) {
   // Open while the agent works, folded to one line once it's done (click to open either way).
   const [toggled, setToggled] = useState<boolean | null>(null);
-  useEffect(() => setToggled(null), [running]);
-  const collapsed = toggled ?? !running;
+  useEffect(() => setToggled(null), [running, compact]);
+  const collapsed = toggled ?? (compact || !running);
   const setCollapsed = setToggled;
   const plan = agentSteps(messages, results);
   // No plan from the agent: show what it's doing this turn as steps instead,
@@ -519,7 +610,7 @@ function ProgressBar({ messages, results, running, folded, writing }: { messages
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user" && !m.meta?.steer) break; // only this turn's work
-    if (!note && folded.has(m.id)) note = m.content.trim().split("\n")[0].replace(/[`*]/g, "");
+    if (!compact && !note && folded.has(m.id)) note = m.content.trim().split("\n")[0].replace(/[`*]/g, "");
     if (step || m.kind !== "tool") continue;
     const tool = m.meta?.tool;
     if (isStepTool(tool) || tool === "AskUserQuestion") continue;
@@ -565,7 +656,7 @@ function ProgressBar({ messages, results, running, folded, writing }: { messages
           )}
         </ul>
       )}
-      {running && busy && (note || step) && <div className="progress-step">{note || step}</div>}
+      {open && running && busy && (note || step) && <div className="progress-step">{note || step}</div>}
     </div>
   );
 }
@@ -581,7 +672,7 @@ const isRow = (m: SessionMessage) => m.kind === "tool" && !isStepTool(m.meta?.to
  * works, all of this turn's text folds (it can't be told apart yet), except
  * its reply to a message sent mid-turn, which the person is waiting on.
  */
-function foldedTexts(messages: SessionMessage[], running: boolean): Set<number> {
+export function foldedTexts(messages: SessionMessage[], running: boolean): Set<number> {
   const out = new Set<number>();
   let laterWork = running; // walking back: real work comes after this point in the turn
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -595,7 +686,7 @@ function foldedTexts(messages: SessionMessage[], running: boolean): Set<number> 
       continue;
     }
     if (isRow(m)) laterWork = true;
-    else if (m.role === "assistant" && m.kind === "text" && laterWork) out.add(m.id);
+    else if (m.role === "assistant" && m.kind === "text" && laterWork && !m.meta?.presented) out.add(m.id);
   }
   return out;
 }
@@ -607,18 +698,26 @@ interface Turn { messages: SessionMessage[]; files: string[] }
  * with the files the agent showed in that turn: shown together at the end of
  * the turn, not wherever its working-out named them.
  */
-function splitTurns(messages: SessionMessage[], base: string | null): Turn[] {
+function splitTurns(messages: SessionMessage[], base: string | null, results: Map<number, SessionMessage>): Turn[] {
   const turns: Turn[] = [];
   const attached = new Set<string>();
   for (const m of messages) if (m.role === "user" && Array.isArray(m.meta?.attachments)) for (const p of m.meta.attachments) attached.add(p);
   const seen = new Set<string>();
   for (const m of messages) {
-    if (m.role === "user" || !turns.length) turns.push({ messages: [], files: [] });
+    if (m.role === "user" || !turns.length) {
+      turns.push({ messages: [], files: [] });
+      seen.clear();
+    }
     const t = turns[turns.length - 1];
     t.messages.push(m);
-    if (m.role !== "assistant" || m.kind !== "text") continue;
-    for (const p of filesInText(m.content, base)) {
-      if (seen.has(p) || attached.has(p) || !isShowable(p)) continue;
+    const paths = m.role === "assistant" && m.kind === "text" ? filesInText(m.content, base) : [];
+    const result = results.get(m.id);
+    if (result && !result.meta?.is_error) {
+      const written = writtenOutput(m, base);
+      if (written) paths.push(written);
+    }
+    for (const p of paths) {
+      if (seen.has(p) || (attached.has(p) && !result) || !isShowable(p)) continue;
       seen.add(p);
       t.files.push(p);
     }
@@ -759,7 +858,7 @@ export function openRewind(sessionId: string, messageId: number) {
 function MessageView({ m, result, onSend, rewind }: { m: SessionMessage; result?: SessionMessage; onSend?: (text: string) => void; rewind?: string }) {
   if (m.kind === "suggestion") return null;
   if (m.kind === "shell") return <ShellRun m={m} />;
-  if (m.role === "user" && m.meta?.autofix) return <AutofixCard card={m.meta.autofix} text={m.content} />;
+  if (m.role === "user" && m.meta?.autofix) return <AutofixCard card={m.meta.autofix} text={m.content} message={m.id} />;
   if (m.role === "user") {
     const images: string[] = Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];
     return (
@@ -775,10 +874,10 @@ function MessageView({ m, result, onSend, rewind }: { m: SessionMessage; result?
       </div>
     );
   }
-  if (m.kind === "secret_request") return m.meta?.superseded ? null : <SecretCard m={m} onSend={onSend} />;
+  if (m.kind === "secret_request") return <SecretCard m={m} onSend={onSend} />;
   if (m.kind === "compacted") return <CompactedDivider m={m} />;
   if (m.kind === "wake") return <div className="msg-note msg-wake"><Icon name="clock" size={12} /> {m.content}</div>;
-  if (m.kind === "text") return <div className="msg msg-assistant"><RichMarkdown text={m.content} /></div>;
+  if (m.kind === "text") return <div className="msg msg-assistant" data-message={m.id}><RichMarkdown text={m.content} /></div>;
   if (m.kind === "thinking") return <Thinking run={[m]} />;
   if (m.kind === "tool" && m.meta?.tool === "AskUserQuestion") {
     // Answered through tab (or still waiting on its card): the card did the talking.
@@ -799,15 +898,15 @@ function MessageView({ m, result, onSend, rewind }: { m: SessionMessage; result?
   return <div className="msg-note">{m.content}</div>;
 }
 
-type FixCard = { url: string; label: string; title: string; problems: { kind: "check" | "thread" | "conflict"; title: string; url?: string | null }[] };
-const fixKinds = { conflict: ["git-merge", "Conflict"], check: ["x-circle", "Check"], thread: ["message", "Review"] } as const;
+type FixCard = { url: string; label: string; title: string; problems: { kind: "check" | "thread" | "comment" | "conflict"; title: string; url?: string | null }[] };
+const fixKinds = { comment: ["message", "Comment"], conflict: ["git-merge", "Conflict"], check: ["x-circle", "Check"], thread: ["message", "Review"] } as const;
 
 /** What autofix handed the agent, a line per problem; the full message it got is a click away. */
-function AutofixCard({ card, text }: { card: FixCard; text: string }) {
+function AutofixCard({ card, text, message }: { card: FixCard; text: string; message: number }) {
   const n = card.problems.length;
   const open = (url: string) => (e: React.MouseEvent) => { e.preventDefault(); void openLink(url, e); };
   return (
-    <div className="msg msg-user msg-autofix">
+    <div className="msg msg-user msg-autofix" data-message={message}>
       <div className="msg-autofix-head">
         <Icon name="zap" size={12} />
         <span>Autofix · <a href={card.url} title={card.title} onClick={open(card.url)}>{card.label}</a> · {n} new problem{n === 1 ? "" : "s"}</span>
@@ -1128,17 +1227,22 @@ function BrowserActionApproval({ approval }: { approval: Approval }) {
 
 function ToolApproval({ approval }: { approval: Approval }) {
   const [busy, setBusy] = useState(false);
+  const settings = approval.tool === "tab_update_settings";
   const answer = async (d: "allow" | "always" | "deny") => {
     setBusy(true);
     await api.approvalResolve(approval.id, d);
   };
   return (
     <div className="approval">
-      <div className="approval-head"><Icon name="shield" size={14} /> The agent wants to run</div>
-      <code className="approval-what">{approval.summary}</code>
+      <div className="approval-head"><Icon name="shield" size={14} /> {settings ? "Change Tab preferences?" : "The agent wants to run"}</div>
+      {settings ? <ul className="settings-approval">
+        {Object.entries(approval.input as Record<string, unknown>).map(([key, value]) =>
+          <li key={key}>{key.replace(/_/g, " ")} <strong>{value === true ? "On" : value === false ? "Off" : String(value)}</strong></li>)}
+      </ul> : <code className="approval-what">{approval.summary}</code>}
       <div className="toolbar">
         <Button size="sm" variant="primary" icon="check" disabled={busy} onClick={() => answer("allow")}>Allow</Button>
-        <Button size="sm" disabled={busy} onClick={() => answer("always")}>Always allow</Button>
+        {!["tab_update_settings", "tab_start_thread", "tab_create_task"].includes(approval.tool) &&
+          <Button size="sm" disabled={busy} onClick={() => answer("always")}>Always allow</Button>}
         <Button size="sm" variant="ghost" icon="x" disabled={busy} onClick={() => answer("deny")}>Deny</Button>
       </div>
     </div>

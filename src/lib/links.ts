@@ -17,6 +17,7 @@ import { whereAmI } from "./nav";
  * and a hover card with the author, age and `facts`.
  */
 export interface LinkPreview {
+  pull?: import("./types").LinkSummary;
   title: string;
   /** The one badge that matters most, in the connector's own words. */
   status?: import("./types").Status | null;

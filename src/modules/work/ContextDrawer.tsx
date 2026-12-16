@@ -1,298 +1,42 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { Badge, ScorePill, cx } from "../../design/components";
-import { Blocks } from "../../design/blocks";
-import { Brand, SourceGlyph, brandFor } from "../../design/brands";
+import { cx } from "../../design/components";
 import { Icon } from "../../design/icons";
-import { StatusIcon } from "../../design/StatusIcon";
-import { api } from "../../lib/api";
-import { openLink, parseLink, type LinkPreview } from "../../lib/links";
-import { useLinkPreview } from "../../lib/linkPreview";
-import { useApp } from "../../lib/app-context";
-import { timeAgo, timeUntil } from "../../lib/format";
-import { useItemContext, usePreview } from "../../lib/hooks";
-import { keys } from "../../lib/query";
-import type { ContextEntry, QueueItem, Status } from "../../lib/types";
+import type { QueueItem } from "../../lib/types";
+import { ContextChip } from "./ContextCards";
+import { ContextRail, useContextEntries } from "./ContextRail";
 
-/**
- * Everything around an item, rolled up into one bar above the chat. Open it
- * to see rich previews: the item itself, what's attached as Context (what the
- * agent is given, pinned first), and what's been Found (by the agent or the
- * knowledge graph), which can be promoted into Context.
- */
-export function ContextDrawer({ item, onSelect, left, right }: { item: QueueItem; onSelect: (id: string) => void; left?: React.ReactNode; right?: React.ReactNode }) {
-  const qc = useQueryClient();
-  const { data: ctx } = useItemContext(item.id);
-  const [open, setOpen] = useState(false);
-  const entries = ctx?.entries ?? [];
-  // The item itself is the task, never its own context.
-  const self = (e: ContextEntry) => e.ref_item?.id === item.id || (!!e.url && !!item.url && sameLink(e.url, item.url));
-  const context = entries.filter((e) => e.section === "context" && !self(e)).sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const found = entries.filter((e) => e.section === "found" && !self(e));
-  const related = (ctx?.related ?? []).filter((r) => r.id !== item.id);
-  const foundCount = found.length + related.length;
-  const agentFound = found.filter((f) => f.added_by === "agent").length;
-
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.context(item.id) });
-  const promote = async (e: ContextEntry) => (await api.contextUpdate(e.id, { section: "context" }), refresh());
-  const pin = async (e: ContextEntry) => (await api.contextUpdate(e.id, { pinned: !e.pinned }), refresh());
-  const remove = async (e: ContextEntry) => (await api.contextRemove(e.id), refresh());
-  const attach = async (r: QueueItem) => (
-    await api.contextAdd(item.id, { section: "context", ref_item_id: r.id, title: r.title, added_by: "user" }), refresh()
-  );
-
+/** Items dock the navigator next to the chat. The review workspace hosts
+ * the same navigator below its toolbar. */
+export function ContextDrawer({ item, onSelect, left, right, rail }: {
+  item: QueueItem; onSelect: (id: string) => void; left?: React.ReactNode; right?: React.ReactNode;
+  rail?: { open: boolean; toggle: () => void };
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const open = rail ? rail.open : expanded;
+  const toggle = rail?.toggle ?? (() => setExpanded(v => !v));
+  const { attached, found, related } = useContextEntries(item);
+  const count = found.length + related.length;
   return (
     <div className={cx("ctx", open && "open")}>
-      <div className="pane-toolbar">
+      <div className={cx("pane-toolbar", rail && "item-navigation")}>
         <div className="pane-toolbar-left">{left}</div>
         <div className="pane-toolbar-right">
           {right}
-          {context.length > 0 && (
+          {!rail && !open && attached.length > 0 && (
             <div className="ctx-pills">
-              {context.slice(0, 3).map((e) => <ContextChip key={e.id} entry={e} onSelect={onSelect} />)}
-              {context.length > 3 && <button className="ctx-pill more" onClick={() => setOpen(true)}>+{context.length - 3}</button>}
+              {attached.slice(0, 2).map(e => <ContextChip key={e.id} entry={e} onSelect={onSelect} />)}
             </div>
           )}
-          <button
-            className={cx("ctx-toggle", open && "active")}
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            title={`Context: ${context.length} given to the agent, ${foundCount} found`}
-          >
-            <Icon name="graph" size={13} />
-            Context
-            {context.length > 0 && <span className="ctx-count">{context.length}</span>}
-            {foundCount > 0 && <span className={cx("ctx-count", agentFound > 0 && "fresh")} title="Found">+{foundCount}</span>}
-            <Icon name="chevron-down" size={12} className="ctx-chevron" />
+          <button className={cx("ctx-toggle", open && "active")} onClick={toggle} aria-expanded={open}
+            aria-label="Context" title={`Context${rail ? " (C)" : ""} · ${attached.length} attached · ${count} suggested`}>
+            <Icon name={rail ? "panel-right" : "graph"} size={14} />
+            <span className="context-label">Context</span>
+            {attached.length > 0 && <span className="ctx-count">{attached.length}</span>}
+            {!attached.length && count > 0 && <span className="ctx-count fresh">+{count}</span>}
           </button>
         </div>
       </div>
-      {open && (
-        <div className="ctx-panel">
-          <section>
-            <h4 className="label-sm">Context <span className="subtle">· given to the agent with every message</span></h4>
-            <div className="cc-list">
-              {context.map((e) => (
-                <EntryCard key={e.id} entry={e} onSelect={onSelect}>
-                  <IconButton icon="pin" label={e.pinned ? "Unpin" : "Pin"} active={e.pinned} onClick={() => pin(e)} />
-                  <IconButton icon="x" label="Remove" onClick={() => remove(e)} />
-                </EntryCard>
-              ))}
-            </div>
-            {!context.length && <p className="subtle ctx-empty">Add something from Found below, or ask the agent to attach a ticket or PR.</p>}
-          </section>
-          <section>
-            <h4 className="label-sm">Found <span className="subtle">· from the agent and the knowledge graph</span></h4>
-            {!foundCount && <p className="subtle ctx-empty">Nothing yet. The agent files what it finds here as it works.</p>}
-            <div className="cc-list">
-              {found.map((e) => (
-                <EntryCard key={e.id} entry={e} onSelect={onSelect}>
-                  <IconButton icon="plus" label="Add to context" onClick={() => promote(e)} />
-                  <IconButton icon="x" label="Dismiss" onClick={() => remove(e)} />
-                </EntryCard>
-              ))}
-              {related.map((r) => (
-                <ItemCard key={r.id} item={r} note="Related" onOpen={() => onSelect(r.id)}>
-                  <IconButton icon="plus" label="Add to context" onClick={() => attach(r)} />
-                </ItemCard>
-              ))}
-            </div>
-          </section>
-        </div>
-      )}
+      {!rail && open && <ContextRail item={item} onSelect={onSelect} onClose={toggle} inline />}
     </div>
-  );
-}
-
-/** Two links to the same thing, ignoring query, fragment and subpages like a PR's /files. */
-export function sameLink(a: string, b: string) {
-  const c = (u: string) => parseLink(u)?.canonical ?? u.split(/[?#]/)[0].replace(/\/$/, "");
-  return c(a) === c(b);
-}
-
-export function IconButton({ icon, label, onClick, active }: { icon: string; label: string; onClick: () => void; active?: boolean }) {
-  return (
-    <button className={cx("icon-btn", active && "active")} title={label} aria-label={label} onClick={onClick}>
-      <Icon name={icon} size={14} />
-    </button>
-  );
-}
-
-const urgencyLabel: Record<string, Status> = {
-  now: { label: "Now", tone: "danger", icon: "zap" },
-  today: { label: "Today", tone: "warning", icon: "clock" },
-  this_week: { label: "This week", tone: "info", icon: "clock" },
-  whenever: { label: "Whenever", tone: "neutral", icon: "dot" },
-};
-
-/**
- * A direct context entry, in the bar above the chat so it's one click away:
- * what it is, a short name and one status badge.
- */
-/** The product mark for a chip: the link's module, else the item's source. */
-function brandOf(link: { kind: string; source: string } | null, item: QueueItem | null | undefined) {
-  if (link) return brandFor(link.kind, link.source);
-  return item ? brandFor(item.kind, item.source) : null;
-}
-
-function ContextChip({ entry: e, onSelect }: { entry: ContextEntry; onSelect: (id: string) => void }) {
-  const { kind } = useApp();
-  const url = e.url ?? e.ref_item?.url;
-  const { link, sum } = useLinkPreview(url);
-  const item = e.ref_item;
-  const k = item ? kind(item.kind) : null;
-  const ref = link?.title.split(" ").pop() ?? "";
-  const name = sum?.title ? `${ref.startsWith("#") ? `${ref} ` : ""}${sum.title}` : item?.title ?? (link && (!e.title || e.title === e.url) ? link.title : e.title);
-  const status = sum ? sum.status ?? null : item ? statusOf(item) : null;
-  const open = () => {
-    if (link?.open?.()) return;
-    if (item) return onSelect(item.id);
-    if (url) void openLink(url);
-  };
-  return (
-    <button className="ctx-pill" onClick={open} title={[link?.label ?? k?.label, name, status?.label].filter(Boolean).join(" · ")}>
-      <span className="ctx-pill-mark">{brandOf(link, item) ? <Brand name={brandOf(link, item)!} size={14} /> : <Icon name={link?.icon ?? k?.icon ?? "link"} size={13} />}</span>
-      <span className="ctx-pill-name">{name}</span>
-      {status && <Badge tone={status.tone}>{status.label}</Badge>}
-    </button>
-  );
-}
-
-function statusOf(item: QueueItem): Status | null {
-  const pr = (item.metadata as { pr_state?: string } | null)?.pr_state;
-  if (pr === "draft") return { label: "Draft", tone: "neutral", icon: "git-pull-request-draft" };
-  if (item.state === "done") return { label: "Done", tone: "success", icon: "check-circle" };
-  if (item.state === "snoozed") return { label: item.snoozed_until ? `Snoozed ${timeUntil(item.snoozed_until)}` : "Snoozed", tone: "neutral", icon: "clock" };
-  if (pr === "open") return { label: "Open", tone: "success", icon: "git-pull-request" };
-  const u = item.ranking?.urgency;
-  return u ? urgencyLabel[u] ?? null : null;
-}
-
-/**
- * One line of context: what it is, its title, where it's from, its status.
- * Click the title to open it; expand for the rich preview.
- */
-/** The hover card under a status: who and when, then the connector's facts (checks, review, merge). */
-function previewDetails(sum: LinkPreview | null | undefined) {
-  if (!sum) return null;
-  const meta = [sum.author && `by ${sum.author}`, sum.updated_at && `updated ${timeAgo(sum.updated_at)}`].filter(Boolean).join(" · ");
-  return (
-    <>
-      {meta && <span className="link-card-meta">{meta}</span>}
-      {!!sum.facts?.length && <dl className="link-card-facts">{sum.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
-    </>
-  );
-}
-
-function Card({ glyph, type, title, subtitle, status, statusDetails, note, pinned, onOpen, actions, details }: {
-  glyph: React.ReactNode;
-  type: string;
-  title: string;
-  subtitle?: string | null;
-  status?: Status | null;
-  statusDetails?: React.ReactNode;
-  note?: string | null;
-  pinned?: boolean;
-  onOpen?: () => void;
-  actions?: React.ReactNode;
-  details?: () => React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={cx("cc", pinned && "pinned", open && "open")}>
-      <div className={cx("cc-row", onOpen && "clickable")} onClick={onOpen ? (e) => { if (!(e.target as HTMLElement).closest(".cc-actions")) onOpen(); } : undefined}>
-        {glyph}
-        <div className="cc-main">
-          <div className="cc-top">
-            <span className="cc-type">{type}</span>
-            {onOpen ? <span className="cc-title" title={title}>{title}</span> : <span className="cc-title" title={title}>{title}</span>}
-          </div>
-          {(subtitle || note) && <div className="cc-sub">{[note, subtitle].filter(Boolean).join(" · ")}</div>}
-        </div>
-        {status && <StatusIcon status={status} details={statusDetails} />}
-        <div className="cc-actions">
-          {pinned && <Icon name="pin" size={12} />}
-          {details && <IconButton icon="chevron-down" label={open ? "Hide details" : "Details"} active={open} onClick={() => setOpen((v) => !v)} />}
-          {actions}
-        </div>
-      </div>
-      {open && details && <div className="cc-details">{details()}</div>}
-    </div>
-  );
-}
-
-export function ItemCard({ item, note, onOpen, pinned, summary, noDetails, children }: { item: QueueItem; note?: string; onOpen?: () => void; pinned?: boolean; summary?: string | null; noDetails?: boolean; children?: React.ReactNode }) {
-  const { kind } = useApp();
-  const k = kind(item.kind);
-  return (
-    <Card
-      glyph={<SourceGlyph kind={item.kind} source={item.source} icon={k.icon} tone={k.tone} size={22} />}
-      type={k.label}
-      title={item.title}
-      subtitle={[item.actor, item.context, timeAgo(item.occurred_at)].filter(Boolean).join(" · ")}
-      note={summary ?? note}
-      status={statusOf(item)}
-      statusDetails={item.ranking?.reason && <span className="link-card-meta">{item.ranking.reason}</span>}
-      pinned={pinned}
-      onOpen={onOpen}
-      actions={children}
-      details={noDetails ? undefined : () => <ItemDetails item={item} />}
-    />
-  );
-}
-
-function ItemDetails({ item }: { item: QueueItem }) {
-  const { data: preview } = usePreview(item.id);
-  const r = item.ranking;
-  return (
-    <>
-      {r && (
-        <div className="why-math">
-          <ScorePill score={r.score} urgency={r.urgency} />
-          <span>{r.reason}</span>
-        </div>
-      )}
-      <Blocks blocks={preview?.blocks.length ? preview.blocks : item.blocks} />
-    </>
-  );
-}
-
-export function EntryCard({ entry: e, onSelect, children }: { entry: ContextEntry; onSelect: (id: string) => void; children: React.ReactNode }) {
-  // A PR link opens the review workspace even when it's also a queue item.
-  const opener = parseLink(e.url ?? e.ref_item?.url)?.open;
-  if (e.ref_item)
-    return (
-      <ItemCard item={e.ref_item} pinned={e.pinned} summary={e.summary} note={e.added_by === "agent" ? "Found by agent" : undefined} onOpen={() => opener?.() || onSelect(e.ref_item!.id)}>
-        {children}
-      </ItemCard>
-    );
-  let host = "";
-  try {
-    host = e.url ? new URL(e.url).host.replace(/^www\./, "") : "";
-  } catch {
-    host = e.url ?? "";
-  }
-  // A link a module understands shows as what it is: a GitHub PR, not "Link".
-  const { link, sum } = useLinkPreview(e.url);
-  const bare = !e.title || e.title === e.url;
-  // "#968 · Retry webhooks" from GitHub, else the link's own title.
-  const ref = link?.title.split(" ").pop() ?? "";
-  const title = sum?.title ? `${ref.startsWith("#") ? `${ref} · ` : ""}${sum.title}` : link && bare ? link.title : e.title;
-  const subtitle = link
-    ? [sum?.title || !bare ? link.title.replace(/ [#@] ?\S+$/, "") : host, sum?.author && `by ${sum.author}`, sum?.updated_at && timeAgo(sum.updated_at)].filter(Boolean).join(" · ")
-    : host;
-  return (
-    <Card
-      glyph={link ? <SourceGlyph kind={link.kind} source={link.source} icon={link.icon} size={22} /> : <span className="source-glyph tone-neutral" style={{ width: 22, height: 22 }}><Icon name="link" size={12} /></span>}
-      type={link?.label ?? "Link"}
-      title={title}
-      subtitle={subtitle}
-      status={sum?.status ?? null}
-      statusDetails={previewDetails(sum)}
-      note={e.summary}
-      pinned={e.pinned}
-      onOpen={e.url ? () => openLink(e.url!) : undefined}
-      actions={children}
-    />
   );
 }

@@ -154,7 +154,7 @@ function copy(text: string) {
   navigator.clipboard?.writeText(text).catch(() => {});
 }
 
-export function Header({ onBack, onMerged, local, onRefresh, refreshing }: { onBack: () => void; onMerged?: () => void; local: boolean; onRefresh: () => void; refreshing: boolean }) {
+export function Header({ backLabel, onBack, onMerged, local, onRefresh, refreshing }: { backLabel?: string; onBack: () => void; onMerged?: () => void; local: boolean; onRefresh: () => void; refreshing: boolean }) {
   const { pr, act, notify, ai } = useReview();
   const [menu, setMenu] = useState(false);
   const [submit, setSubmit] = useState(false);
@@ -203,7 +203,7 @@ export function Header({ onBack, onMerged, local, onRefresh, refreshing }: { onB
   return (
     <header className="rv-header" data-tauri-drag-region>
       <div className="rv-header-row" data-tauri-drag-region>
-        <Button size="sm" variant="ghost" icon="arrow-left" onClick={onBack} title="Back" />
+        <Button size="sm" variant="ghost" icon="arrow-left" onClick={onBack} title={backLabel ?? "Back"}>{backLabel}</Button>
         <Brand name="github" size={18} />
         <div className="rv-title">
           <h1 title={pr.title}>{pr.title} <span className="subtle">#{pr.number}</span></h1>

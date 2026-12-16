@@ -6,7 +6,7 @@ import { RichMarkdown } from "../../design/richMarkdown";
 import { usePreview } from "../../lib/hooks";
 import type { Block, QueueItem } from "../../lib/types";
 
-export type Mode = "rich" | "plain";
+type Mode = "rich" | "plain";
 const MODE_KEY = "tab.readMode";
 
 function htmlToText(html: string): string {
@@ -17,7 +17,7 @@ function htmlToText(html: string): string {
   return (doc.body.textContent ?? "").replace(/[ \t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export function useReadMode() {
+function useReadMode() {
   const [mode, setModeState] = useState<Mode>(() => {
     try {
       return localStorage.getItem(MODE_KEY) === "plain" ? "plain" : "rich";
@@ -36,19 +36,11 @@ export function useReadMode() {
   return [mode, setMode] as const;
 }
 
-/** True when the item's content has a formatted version to switch from. */
-export function useHasRich(item: QueueItem) {
-  const { data: preview } = usePreview(item.id);
-  const blocks: Block[] = preview?.blocks.length ? preview.blocks : item.blocks;
-  return blocks.some((b) => b.type === "html");
-}
-
-/** Small Rich / Plain switch for the pane toolbar. */
-export function ReadModeSwitch({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+function ReadModeSwitch({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
   return (
     <div className="seg" role="radiogroup" aria-label="Show as">
       {(["rich", "plain"] as Mode[]).map((m) => (
-        <button key={m} role="radio" aria-checked={mode === m} className={cx("seg-btn", mode === m && "active")} onClick={() => onChange(m)}>
+        <button key={m} role="radio" aria-checked={mode === m} className={cx(mode === m && "on")} onClick={() => onChange(m)}>
           {m === "rich" ? "Rich" : "Plain"}
         </button>
       ))}
@@ -60,7 +52,8 @@ export function ReadModeSwitch({ mode, onChange }: { mode: Mode; onChange: (m: M
  * An item's content, read in the right pane: the full email (or rich
  * preview) formatted, or as plain text.
  */
-export function Reader({ item, mode }: { item: QueueItem; mode: Mode }) {
+export function Reader({ item }: { item: QueueItem }) {
+  const [mode, setMode] = useReadMode();
   const { data: preview, isLoading } = usePreview(item.id);
   const blocks: Block[] = preview?.blocks.length ? preview.blocks : item.blocks;
   const shown: Block[] =
@@ -69,6 +62,7 @@ export function Reader({ item, mode }: { item: QueueItem; mode: Mode }) {
   return (
     <div className="reader">
       <div className="reader-body">
+        {blocks.some(b => b.type === "html") && <ReadModeSwitch mode={mode} onChange={setMode} />}
         {isLoading && <p className="subtle"><Icon name="clock" size={12} /> Loading the full message…</p>}
         {shown.length ? (
           <Blocks blocks={shown} />

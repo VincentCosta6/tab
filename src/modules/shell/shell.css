@@ -88,24 +88,31 @@
 .nav-item.active { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
 .nav-item kbd { margin-left: auto; font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--fg-subtle); }
 .nav-icon { width: 19px; place-items: center; }
-.nav-footer { border-top: 1px solid var(--border); padding-top: 6px; }
-.nav-footer .nav-group { grid-template-columns: auto auto; }
-.nav-footer .nav-item { font-size: var(--text-sm); gap: 6px; padding: 0 7px; }
-.nav-footer .nav-badge.update { width: 9px; min-width: 9px; height: 9px; top: -1px; right: -2px; background: var(--focus); box-shadow: 0 0 0 2px var(--chrome); }
+.nav-footer {
+  border-top: 1px solid var(--border); padding-top: 8px;
+  display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 2px;
+}
+.nav-footer .nav-group, .app-header-status { display: flex; align-items: center; gap: 2px; }
+.nav-footer :is(.nav-item, .header-chip, .header-account) {
+  position: relative; display: grid; place-items: center; width: 30px; height: 30px;
+  color: var(--fg-muted); border: 0; border-radius: 8px; padding: 0;
+  cursor: pointer; background: transparent;
+}
+.nav-footer :is(.nav-item, .header-chip, .header-account):is(:hover, .active, :focus-visible) {
+  background: var(--bg-hover); color: var(--fg); box-shadow: none;
+}
+.nav-footer .nav-item.active { background: var(--bg-selected); }
+.nav-footer .nav-badge.update, .app-header-status .header-dot {
+  width: 6px; min-width: 6px; height: 6px; padding: 0;
+  box-shadow: 0 0 0 2px var(--chrome);
+}
+.nav-footer .nav-badge.update { top: -1px; right: -1px; background: var(--focus); }
 .nav-footer .nav-badge.update svg { display: none; }
-.app-header-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 4px 0 0; }
-.app-header-status .header-chip { height: 30px; padding: 0 8px; gap: 8px; border-color: transparent; border-radius: var(--radius-md); background: transparent; font-size: var(--text-sm); }
-.app-header-status .header-chip-state { font-size: var(--text-xs); gap: 6px; }
-.app-header-status .header-chip-place { color: var(--fg-muted); }
-.app-header-status .header-dot { height: 6px; width: 6px; }
-.nav .usage { margin-bottom: 3px; }
-.nav .usage-chip { display: flex; flex-wrap: wrap; justify-content: space-around; gap: 6px; padding: 6px; background: transparent; border-color: transparent; }
-.nav .usage-chip:is(:hover,.active) { background: var(--bg-hover); box-shadow: none; }
-.nav .usage-row { gap: 4px; }
-.nav .usage-row-pct, .nav .usage-row-reset { font-size: 11px; }
-.nav .usage-row-pct { font-weight: 500; }
-.nav .usage-row-pct.text-accent { color: var(--fg-muted); }
-.nav .usage-pop { left: 0; bottom: calc(100% + 5px); }
+.app-header-status .header-chip-state { position: absolute; bottom: 5px; right: 4px; }
+.app-header-status .header-chip-state:not(.tone-success, .tone-info) .header-dot { width: 8px; height: 8px; }
+.app-header-status .header-account :is(img, .account-initial) { width: 23px; height: 23px; }
+.nav-footer .usage { margin-right: auto; }
+.nav-footer .usage-pop { left: 0; bottom: calc(100% + 9px); }
 .nav .queue-resize { right: -4px; width: 8px; top: -46px; height: calc(100% + 46px); touch-action: none; }
 .nav .queue-resize:hover, .nav .queue-resize:active { background: transparent; opacity: 1; }
 .queue-resize::after { content: ""; position: absolute; inset: 56px 3px 12px; border-radius: 2px; transition: background .15s; }

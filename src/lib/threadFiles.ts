@@ -16,8 +16,38 @@ export interface ThreadFile {
   original?: string;
 }
 
+export function pairTools(messages: SessionMessage[]) {
+  const results = new Map<number, SessionMessage>();
+  // Pair each tool call with its result: by id when the agent ran several at once, else the one that follows it.
+  const byUseId = new Map<string, SessionMessage>();
+  messages.forEach((m) => m.kind === "tool_result" && m.meta?.tool_use_id && byUseId.set(m.meta.tool_use_id, m));
+  messages.forEach((m, i) => {
+    if (m.kind !== "tool") return;
+    const r = (m.meta?.id && byUseId.get(m.meta.id)) || (messages[i + 1]?.kind === "tool_result" && !messages[i + 1].meta?.tool_use_id ? messages[i + 1] : undefined);
+    if (r) results.set(m.id, r);
+  });
+  return results;
+}
+
 const WRITE_TOOLS = new Set(["Write", "write", "Edit", "edit", "MultiEdit", "NotebookEdit", "apply_patch"]);
 const toolName = (t: string) => t.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "").split(":")[0];
+
+/** A direct file write, excluding arbitrary shell arguments and reads. */
+function writtenFile(m: SessionMessage, base: string | null): string | null {
+  if (m.kind !== "tool" || !WRITE_TOOLS.has(toolName(m.meta?.tool ?? ""))) return null;
+  const input = m.meta?.input ?? {};
+  const raw = input.file_path ?? input.filePath ?? input.notebook_path ?? input.path;
+  if (typeof raw !== "string") return null;
+  const path = resolvePath(raw, base);
+  return isLocalPath(path) ? path : null;
+}
+
+/** Surface visual deliverables from direct writes. Routine edits to project
+ * documentation stay in the transcript unless the reply names them. */
+export function writtenOutput(m: SessionMessage, base: string | null): string | null {
+  const path = writtenFile(m, base);
+  return path && isShowable(path) && !/\.(mdx?|markdown)$/i.test(path) ? path : null;
+}
 
 /** Local files an agent's reply names, in the order it names them, as its markdown shows them. */
 export function filesInText(text: string, base: string | null): string[] {
@@ -33,7 +63,7 @@ export function filesInText(text: string, base: string | null): string[] {
         if (isLocalPath(p)) out.push(p);
       } else if (code) {
         const t = code.trim();
-        if (isImagePath(t) && !/\s/.test(t) && (isLocalPath(t) || /[\\/]/.test(t))) {
+        if (isShowable(t) && (/[\\/]/.test(t) || isImagePath(t) || /\.html?$/i.test(t)) && !/\s/.test(t) && !/^[a-z]+:\/\//i.test(t)) {
           const p = resolvePath(t, base);
           if (isLocalPath(p)) out.push(p);
         } else if (isLocalPath(t) && isFilePath(t)) out.push(t);
@@ -52,6 +82,7 @@ export function filesInText(text: string, base: string | null): string[] {
  * attachment's place (keeping `original`), so the file on show follows it.
  */
 export function threadFiles(messages: SessionMessage[], base: string | null): ThreadFile[] {
+  const results = pairTools(messages);
   const list: ThreadFile[] = [];
   const byPath = new Map<string, ThreadFile>();
   const attached = new Map<string, ThreadFile>(); // by lowercased name
@@ -77,13 +108,11 @@ export function threadFiles(messages: SessionMessage[], base: string | null): Th
       if (Array.isArray(paths)) for (const p of paths) if (typeof p === "string") add(p, "you");
     } else if (m.kind === "text" && m.role === "assistant") {
       for (const p of filesInText(m.content, base)) add(p, "agent");
-    } else if (m.kind === "tool" && WRITE_TOOLS.has(toolName(m.meta?.tool ?? ""))) {
-      // A write to a file named like an attachment replaces it, even before the reply names it.
-      const input = m.meta?.input ?? {};
-      const raw = input.file_path ?? input.filePath ?? input.notebook_path;
-      if (typeof raw !== "string") continue;
-      const p = resolvePath(raw, base);
-      if (attached.has(fileName(p).toLowerCase())) add(p, "agent");
+    } else if (m.kind === "tool") {
+      const result = results.get(m.id);
+      if (!result || result.meta?.is_error) continue;
+      const p = writtenFile(m, base);
+      if (p && (attached.has(fileName(p).toLowerCase()) || writtenOutput(m, base))) add(p, "agent");
     }
   }
   return list;

@@ -120,9 +120,8 @@ function HubChip({ hub, loading, runners }: { hub: HubStatus | null; loading: bo
         onFocus={() => show(0)}
         onBlur={hide}
       >
-        <Icon name={l.icon} size={14} />
-        <span className="header-chip-place">{l.place}</span>
-        <span className={cx("header-chip-state", `tone-${l.tone}`)}><i className="header-dot" aria-hidden="true" />{l.label}</span>
+        <Icon name={l.icon} size={16} />
+        <span className={cx("header-chip-state", `tone-${l.tone}`)}><i className="header-dot" aria-hidden="true" /></span>
       </button>
       {at && createPortal(
         <div
@@ -235,8 +234,8 @@ function AccountChip() {
   const a = data?.account;
   const label = a ? a.name || a.email || "Your account" : "Sign in";
   return (
-    <button className="header-account" onClick={() => openSettings("account")} title={a ? `${label} · Settings → Account` : "Sign in to tab cloud"}>
-      {a?.avatar_url ? <img src={a.avatar_url} alt="" referrerPolicy="no-referrer" /> : <span className="account-initial">{a ? label[0]?.toUpperCase() : <Icon name="user" size={13} />}</span>}
+    <button className="header-account" aria-label={a ? `Account · ${label}` : "Sign in to tab cloud"} onClick={() => openSettings("account")} title={a ? `${label} · Settings → Account` : "Sign in to tab cloud"}>
+      {a?.avatar_url ? <img src={a.avatar_url} alt="" referrerPolicy="no-referrer" /> : a ? <span className="account-initial">{label[0]?.toUpperCase()}</span> : <Icon name="user" size={16} />}
     </button>
   );
 }
