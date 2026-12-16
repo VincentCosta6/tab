@@ -16,7 +16,7 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 
 export function Button({ variant = "secondary", size = "md", icon, shortcut, children, className, ...rest }: ButtonProps) {
   return (
-    <button className={cx("btn", `btn-${variant}`, `btn-${size}`, className)} {...rest}>
+    <button aria-label={icon && typeof children === "string" ? children : undefined} className={cx("btn", `btn-${variant}`, `btn-${size}`, className)} {...rest}>
       {icon && <Icon name={icon} size={size === "sm" ? 14 : 15} />}
       {children && <span>{children}</span>}
       {shortcut && <Kbd>{shortcut}</Kbd>}
@@ -83,7 +83,7 @@ export function Section({ title, description, actions, children }: { title: stri
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="page-header">
+    <header className="page-header" data-tauri-drag-region>
       <div>
         <h1 className="page-title">{title}</h1>
         {subtitle && <p className="page-subtitle">{subtitle}</p>}
@@ -98,7 +98,7 @@ export function EmptyState({ icon, title, children }: { icon: string; title: str
     <div className="empty">
       <Icon name={icon} size={28} />
       <h3>{title}</h3>
-      {children && <p>{children}</p>}
+      {children && <div className="empty-description">{children}</div>}
     </div>
   );
 }

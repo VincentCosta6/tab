@@ -412,6 +412,12 @@ export interface StepApproval { step: string; input: unknown; at: string }
 
 /** An item's workflow state, most pressing first. */
 export type ItemWorkflowState = "waiting_for_you" | "running" | "waiting_on_agent" | "failed" | "held_back" | "done";
+/** Project history omits step inputs and outputs until a run is opened. */
+export interface ProjectRun {
+  id: string; workflow_id: string; workflow_name: string;
+  item_id: string; item_title: string; started_at: string;
+  status: RunStatus; state: ItemWorkflowState | null; declined: boolean;
+}
 export interface ItemWorkflowStatus {
   item_id: string; state: ItemWorkflowState; run_id: string; workflow_id: string; workflow_name: string; at: string;
   /** The agent chat waiting on you, when that's why. */

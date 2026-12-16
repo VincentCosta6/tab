@@ -109,10 +109,16 @@ export function ChatView({ item, body, showBody = true, onSent, focus }: { item:
     <div className="chat">
       {/* The body stays mounted while hidden, so switching back doesn't reload it. */}
       {body && <div className="chat-body" hidden={!showBody}>{body}</div>}
-      {(!body || !showBody) && <Transcript chat={chat} suggestions={suggestions(item)} onSuggest={send} onSend={send} />}
+      {(!body || !showBody) && <Transcript chat={chat} suggestions={suggestions(item)} onSuggest={send} onSend={send}
+        intro={item.body && item.body !== item.title && (
+          <div className="chat-excerpt">
+            {item.actor && <strong>{item.actor}</strong>}
+            <p>{item.body.slice(0, 1200)}</p>
+          </div>
+        )} />}
       {error && <div className="chat-error"><Icon name="x-circle" size={14} /> {error}</div>}
       <LinkBar itemId={item.id} />
-      <Composer chat={chat} onSend={send} onShell={shell} placeholder={`Ask about this, or tell the agent what to do…`} autoFocus={focus} />
+      <Composer key={item.id} draftKey={`item:${item.id}`} chat={chat} onSend={send} onShell={shell} placeholder={`Ask about this, or tell the agent what to do…`} autoFocus={focus} />
     </div>
   );
 }
@@ -247,13 +253,13 @@ export function Transcript({ chat, suggestions, onSuggest, onSend, intro }: { ch
 
   if (!messages.length && !stream)
     return (
-      <div className="transcript empty-chat">
+      <div className={cx("transcript empty-chat", suggestions && "chat-start")}>
         {intro}
         {suggestions && onSuggest && (
           <div className="suggestions">
-            {suggestions.map((s) => (
+            {suggestions.map((s, i) => (
               <button key={s} className="suggestion" onClick={() => onSuggest(s)}>
-                <Icon name="zap" size={13} /> {s}
+                <Icon name={["sparkles", "search", "message"][i] ?? "zap"} size={14} /> {s}
               </button>
             ))}
           </div>
@@ -1543,16 +1549,27 @@ function remember(text: string) {
   }
 }
 
-export function Composer({ chat, onSend, onShell, placeholder, autoFocus, extra }: { chat: Chat | undefined; onSend: (text: string, attachments: string[]) => void; onShell?: (command: string) => void; placeholder: string; autoFocus?: boolean | number; extra?: React.ReactNode }) {
+// Keep unfinished replies in this window only. Only keyed threads participate,
+// so unrelated new tasks and approval prompts always start with an empty box.
+const drafts = new Map<string, { text: string; images: string[] }>();
+
+export function Composer({ draftKey, chat, onSend, onShell, placeholder, autoFocus, extra }: { draftKey?: string; chat: Chat | undefined; onSend: (text: string, attachments: string[]) => void; onShell?: (command: string) => void; placeholder: string; autoFocus?: boolean | number; extra?: React.ReactNode }) {
   const { data: config } = useConfig();
-  const [text, setText] = useState("");
-  const [caret, setCaret] = useState(0);
+  const [text, setText] = useState(() => (draftKey && drafts.get(draftKey)?.text) || "");
+  const [caret, setCaret] = useState(text.length);
   // Where ↑/↓ is in the history, and what was typed before it started.
   const [recall, setRecall] = useState<{ i: number; draft: string } | null>(null);
   // The first Esc of a possible Esc Esc, and leaving the box if none follows.
   const lastEsc = useRef<{ at: number; leave: number } | null>(null);
   const mode = usePermissionModes(chat);
-  const [images, setImages] = useState<string[]>([]);
+  const [images, setImages] = useState<string[]>(() => (draftKey && drafts.get(draftKey)?.images) || []);
+  useLayoutEffect(() => {
+    if (!draftKey) return;
+    drafts.delete(draftKey);
+    const unsent = recall?.draft ?? text;
+    if (unsent || images.length) drafts.set(draftKey, { text: unsent, images });
+    if (drafts.size > 30) drafts.delete(drafts.keys().next().value!);
+  }, [draftKey, text, images, recall]);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -1636,11 +1653,15 @@ export function Composer({ chat, onSend, onShell, placeholder, autoFocus, extra 
     const t = ref.current;
     if (!t) return;
     let width = t.offsetWidth;
+    let frame = 0;
     const ro = new ResizeObserver(() => {
-      if (t.offsetWidth !== width) (width = t.offsetWidth, fit());
+      if (t.offsetWidth === width) return;
+      width = t.offsetWidth;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
     });
     ro.observe(t);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); cancelAnimationFrame(frame); };
   }, [fit]);
 
   // A number focuses the box again each time it changes (each click on the item).
@@ -1764,6 +1785,7 @@ export function Composer({ chat, onSend, onShell, placeholder, autoFocus, extra 
       <textarea
         ref={ref}
         rows={1}
+        aria-label={shellMode ? "Shell command" : "Message"}
         value={text}
         placeholder={suggestion || (running ? "Steer the agent while it works…" : placeholder)}
         onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart), setRecall(null))}

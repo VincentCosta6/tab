@@ -1,3 +1,4 @@
+import { ask } from "../../design/ConfirmDialog";
 // A project's end-to-end encrypted vault (EIN, tax returns, bank details,
 // IDs): set up, unlock with Touch ID / Windows Hello, entries with masked
 // values, the devices that can open it, and who read what.
@@ -171,7 +172,7 @@ function Entries({ project }: { project: Project }) {
     refresh();
   };
   const remove = async (e: VaultEntry) => {
-    if (!confirm(`Delete ${e.title} from the vault? This can't be undone.`)) return;
+    if (!await ask({ title: `Delete ${e.title} from the vault?`, lines: ["This can't be undone."], confirm: "Delete", danger: true })) return;
     await api.vaultEntryDelete(project.id, e.id);
     refresh();
   };
@@ -298,8 +299,12 @@ function EntryDialog({ project, entry, onClose }: { project: Project; entry: Vau
 
 function Devices({ st, busy, run }: { st: VaultStatus; busy: boolean; run: (f: () => Promise<unknown>) => void }) {
   const active = st.devices.filter((d) => d.state === "active");
-  const remove = (d: VaultDevice) => {
-    if (!confirm(`Remove ${d.name}? It won't be able to open the vault again, and the vault's key changes for your other devices.`)) return;
+  const remove = async (d: VaultDevice) => {
+    if (!await ask({
+      title: `Remove ${d.name}?`,
+      lines: ["It won't be able to open the vault again, and the vault's key changes for your other devices."],
+      confirm: "Remove", danger: true,
+    })) return;
     run(() => api.vaultRemoveDevice(d.id));
   };
   return (

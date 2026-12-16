@@ -1,7 +1,3 @@
-// The bar across the top of the app, which is also the window's title bar:
-// where you are, where your work is kept and whether that hub is reachable,
-// and your account. Where a chat runs is shown beside it (DevicePill).
-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -13,43 +9,20 @@ import type { HubStatus, Runner, Session, Tone } from "../../lib/types";
 import { useAccount } from "../account/Account";
 import { openSettings } from "../settings/SettingsTab";
 
-export function AppHeader({ title, icon }: { title: string; icon: string }) {
+/** Hub and account actions stay available at the foot of the sidebar. */
+export function SidebarStatus() {
   const hub = useQuery({ queryKey: ["hub-status"], queryFn: api.hubStatus, refetchInterval: 5000 });
   const runners = useQuery({ queryKey: ["runners"], queryFn: api.runners, refetchInterval: 30_000 });
-  // The window's own title bar: drag it to move the window, double-click to
-  // zoom (Tauri handles both on the drag regions). On macOS the traffic lights sit over its left end; on Windows tab
-  // draws the window buttons at its right end.
   return (
-    <header className={cx("app-header", `os-${os}`)} data-tauri-drag-region>
-      <div className="app-header-lead" id={LEAD_ID} />
-      <div className="app-header-title" data-tauri-drag-region>
-        <Icon name={icon} size={15} />
-        <span data-tauri-drag-region>{title}</span>
-      </div>
-      <div className="app-header-status">
-        <HubChip hub={hub.data ?? null} loading={hub.isLoading} runners={runners.data ?? []} />
-        <AccountChip />
-      </div>
-      {os === "windows" && <WindowButtons />}
-    </header>
+    <div className="app-header-status">
+      <HubChip hub={hub.data ?? null} loading={hub.isLoading} runners={runners.data ?? []} />
+      <AccountChip />
+    </div>
   );
 }
 
-const LEAD_ID = "app-header-lead";
-
-/**
- * The left end of the title bar, above the page's own sidebar, for a page
- * that puts its toolbar up there (Work's queue). Portal into it; it's
- * hidden while empty.
- */
-export function useHeaderSlot(): HTMLElement | null {
-  const [el, setEl] = useState<HTMLElement | null>(null);
-  useEffect(() => setEl(document.getElementById(LEAD_ID)), []);
-  return el;
-}
-
 /** The OS tab draws its title bar for: macOS (traffic lights inset) or Windows (no native frame). */
-const os: "macos" | "windows" | "other" = !inTauri
+export const os: "macos" | "windows" | "other" = !inTauri
   ? ((new URLSearchParams(location.search).get("os") as "macos" | "windows" | null) ?? "other") // ?os= previews it in a browser
   : /Mac/.test(navigator.userAgent) ? "macos" : /Windows/.test(navigator.userAgent) ? "windows" : "other";
 
@@ -57,7 +30,7 @@ const os: "macos" | "windows" | "other" = !inTauri
 const win = async () => (inTauri ? (await import("@tauri-apps/api/window")).getCurrentWindow() : null);
 
 /** Minimize, maximize and close, for Windows, where tab has no native frame. */
-function WindowButtons() {
+export function WindowButtons() {
   const [max, setMax] = useState(false);
   useEffect(() => {
     let off: (() => void) | undefined;
@@ -155,7 +128,7 @@ function HubChip({ hub, loading, runners }: { hub: HubStatus | null; loading: bo
         <div
           className="link-card hub-card"
           role="tooltip"
-          style={{ width, top: at.bottom + 6, left: Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8)) }}
+          style={{ width, bottom: window.innerHeight - at.top + 6, left: Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8)) }}
           onMouseEnter={() => window.clearTimeout(timer.current)}
           onMouseLeave={hide}
         >

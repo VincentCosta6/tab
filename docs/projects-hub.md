@@ -48,8 +48,12 @@ Remote MCP services marked `coordinator` are only offered to the coordinator ses
 ## Phases
 
 1. **Projects replaces Ask (this PR).** Ask tab and its commands removed; graph moves out of the nav.
-   Project page with Home / Queue / Knowledge / Notes / Settings. Home = project queue | coordinator chat |
-   instructions + resources. Coordinator is a keyed session `coordinator:<project_id>` with a brief that
+   Projects open on Overview, with Threads, Queue, Workflows, Knowledge, Notes and Settings alongside it.
+   Overview combines all open project items with agent activity, linked pull requests and your pull requests
+   in registered repositories. Workflows includes the latest 100 real runs on items in the project plus
+   earlier runs that still need attention or are in progress under the queue’s status rules. Runs follow an
+   item when it moves. New workflows use the item trigger condition `item.project_id` equals the project ID.
+   Threads brings together the queue, coordinator, instructions and resources. Coordinator is a keyed session `coordinator:<project_id>` with a brief that
    makes it the project's watcher. New synced table `project_resources` (kind, url/ref, title, access,
    options, status); repos show alongside. Add-resource dialog recognises links (GitHub, Cloudflare,
    Stripe, Google Drive/Docs, Slack, Notion, Linear, any website) and email labels/senders, and files.

@@ -439,6 +439,25 @@ impl Store {
         Ok(items)
     }
 
+    /// Dashboard totals and the project queue cover every outstanding item.
+    /// Only the completed history is bounded. Fetch dependencies in one batch.
+    pub fn project_queue(&self, project_id: &str) -> anyhow::Result<Vec<QueueItem>> {
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT {COLUMNS} FROM items WHERE project_id = ?1 AND
+             (state != 'done' OR id IN (
+                 SELECT id FROM items WHERE project_id = ?1 AND state = 'done'
+                 ORDER BY occurred_at DESC, id LIMIT 50
+             )) ORDER BY state = 'done', occurred_at DESC, id"
+        );
+        let mut items = conn
+            .prepare(&sql)?
+            .query_map([project_id], row_to_item)?
+            .collect::<Result<Vec<_>, _>>()?;
+        super::links::fill(&conn, &mut items)?;
+        Ok(items)
+    }
+
     /// The queue in display order.
     pub fn list(&self, states: &[ItemState]) -> anyhow::Result<Vec<QueueItem>> {
         let conn = self.conn();
@@ -613,6 +632,40 @@ pub(crate) mod tests {
         assert!(again.ranking.is_none(), "changed items need re-ranking");
         assert_eq!(again.event.metadata["n"], 1);
         assert_eq!(again.event.entities[0].key, "dana");
+    }
+
+    #[test]
+    fn project_queue_only_caps_completed_history() {
+        let s = Store::in_memory().unwrap();
+        let now = Utc::now();
+        let p = s.project_save(None, "A", "#7c5cff", "folder", now).unwrap();
+        for n in 0..104 {
+            let id = insert(&s, &n.to_string(), "task");
+            if n == 103 {
+                continue;
+            }
+            s.item_set_project(&id, Some(&p.id), now).unwrap();
+            if n < 51 {
+                s.set_state(&id, ItemState::Done, None, now).unwrap();
+            } else if n == 51 {
+                s.set_state(&id, ItemState::Snoozed, Some(now + Duration::hours(1)), now)
+                    .unwrap();
+            }
+        }
+        let items = s.project_queue(&p.id).unwrap();
+        assert_eq!(items.len(), 102);
+        assert_eq!(
+            items.iter().filter(|x| x.state == ItemState::Open).count(),
+            51
+        );
+        assert_eq!(
+            items
+                .iter()
+                .filter(|x| x.state == ItemState::Snoozed)
+                .count(),
+            1
+        );
+        assert_eq!(items[52].state, ItemState::Done);
     }
 
     #[test]

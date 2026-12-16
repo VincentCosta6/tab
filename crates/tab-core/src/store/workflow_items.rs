@@ -40,6 +40,42 @@ impl Store {
         Ok(runs(rows))
     }
 
+    /// Scope history before limiting it. Keep older runs that could still need
+    /// attention, even if a busy project has already produced 100 newer runs.
+    pub fn workflow_runs_for_project(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<(Run, String)>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "WITH recent AS (
+                SELECT r.id FROM workflow_runs r JOIN items i ON i.id = r.item_id
+                WHERE i.project_id = ?1 AND r.dry_run = 0
+                ORDER BY r.started_at DESC, r.id LIMIT 100
+             )
+             SELECT r.body, i.title FROM workflow_runs r JOIN items i ON i.id = r.item_id
+             WHERE i.project_id = ?1 AND r.dry_run = 0 AND (
+                r.id IN recent OR (r.started_at >= ?2 AND (
+                    r.status IN ('running', 'waiting') OR
+                    (r.status IN ('blocked', 'failed', 'throttled') AND NOT EXISTS (
+                        SELECT 1 FROM workflow_runs n WHERE n.item_id = r.item_id
+                        AND n.workflow_id = r.workflow_id AND n.started_at > r.started_at
+                        AND n.dry_run = 0 AND n.status NOT IN ('stopped', 'loop_stopped')
+                    ))
+                ))
+             ) ORDER BY r.started_at DESC, r.id",
+        )?;
+        let rows = st.query_map(params![project_id, ts(now - OPEN_FOR)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (body, title) = row?;
+            Ok((serde_json::from_str(&body)?, title))
+        })
+        .collect()
+    }
+
     /// One item's real runs, newest first.
     pub fn workflow_runs_for_item(&self, item_id: &str, limit: usize) -> anyhow::Result<Vec<Run>> {
         let conn = self.conn();
@@ -111,6 +147,52 @@ mod tests {
             caused_by: None,
             approved: vec![],
         }
+    }
+
+    #[test]
+    fn project_runs_follow_the_item_and_keep_older_active_runs() {
+        use crate::model::IncomingEvent;
+        use crate::store::Upsert;
+        let s = Store::in_memory().unwrap();
+        let now = Utc::now();
+        let a = s.project_save(None, "A", "#7c5cff", "folder", now).unwrap();
+        let b = s.project_save(None, "B", "#7c5cff", "folder", now).unwrap();
+        let ev = IncomingEvent {
+            source: "tab".into(),
+            external_id: "task".into(),
+            kind: "tab.task".into(),
+            title: "Test".into(),
+            occurred_at: now,
+            ..Default::default()
+        };
+        let Upsert::Inserted(item) = s.upsert(&ev, now).unwrap() else {
+            panic!()
+        };
+        s.item_set_project(&item.id, Some(&a.id), now).unwrap();
+        for n in 0..103 {
+            let status = if n == 102 {
+                RunStatus::Waiting
+            } else {
+                RunStatus::Succeeded
+            };
+            let mut r = run(
+                &format!("run-{n}"),
+                "wf",
+                status,
+                now - chrono::Duration::minutes(n),
+            );
+            r.item_id = Some(item.id.clone());
+            r.dry_run = n == 0;
+            s.workflow_run_insert(&r).unwrap();
+        }
+        let runs = s.workflow_runs_for_project(&a.id, now).unwrap();
+        assert_eq!(runs.len(), 101);
+        assert_eq!(runs[0].0.id, "run-1");
+        assert_eq!(runs[100].0.status, RunStatus::Waiting);
+        assert!(s.workflow_runs_for_project(&b.id, now).unwrap().is_empty());
+        s.item_set_project(&item.id, Some(&b.id), now).unwrap();
+        assert!(s.workflow_runs_for_project(&a.id, now).unwrap().is_empty());
+        assert_eq!(s.workflow_runs_for_project(&b.id, now).unwrap().len(), 101);
     }
 
     #[test]

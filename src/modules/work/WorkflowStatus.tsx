@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, cx } from "../../design/components";
+import { ask } from "../../design/ConfirmDialog";
 import { Icon } from "../../design/icons";
 import { api } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
@@ -63,20 +64,31 @@ function duration(r: RunView["run"]): string | null {
 }
 
 /** An item's workflow runs, newest first. Nothing when it has none. */
-export function ItemWorkflows({ itemId }: { itemId: string }) {
+export function ItemWorkflows({ itemId, expanded, onToggle }: { itemId: string; expanded: boolean; onToggle: () => void }) {
   const { data: runs = [] } = useQuery({ queryKey: keys.itemWorkflowRuns(itemId), queryFn: () => api.itemWorkflowRuns(itemId), staleTime: 0 });
   const [all, setAll] = useState(false);
   const [chat, setChat] = useState<{ job: string; title: string } | null>(null);
   if (!runs.length) return null;
   // What needs you first, then the newest.
   const shown = all ? runs : runs.filter((r, i) => i < 3 || r.approval || r.agents.some((a) => a.needs_you));
+  const approval = runs.find((v) => v.approval)?.approval;
+  const needsAnswer = runs.some((v) => v.agents.some((a) => a.needs_you));
+  const summary = approval ? `${approval.label || approval.step_id} needs your OK`
+    : needsAnswer ? "An agent needs your answer" : runs[0].run.workflow_name;
   return (
-    <section className="item-workflows" aria-label="Workflow runs">
-      <div className="item-workflows-head">
-        <Icon name="workflow" size={12} /> Workflows
-        {runs.length > shown.length && <button className="link-button" onClick={() => setAll(true)}>Show all {runs.length}</button>}
-      </div>
-      {shown.map((v) => <RunLine key={v.run.id} view={v} onChat={(job, title) => setChat({ job, title })} />)}
+    <section aria-label="Workflow runs">
+      <button className={cx("activity-toggle", (approval || needsAnswer) && "attention")} aria-expanded={expanded} onClick={onToggle}>
+        <Icon name="workflow" size={14} />
+        <span>{summary}</span>
+        <small>{runs.length} {runs.length === 1 ? "run" : "runs"}</small>
+        <Icon name="chevron-right" size={12} />
+      </button>
+      {expanded && (
+        <div className="item-workflows">
+          {shown.map((v) => <RunLine key={v.run.id} view={v} onChat={(job, title) => setChat({ job, title })} />)}
+          {runs.length > shown.length && <button className="link-button" onClick={() => setAll(true)}>Show all {runs.length}</button>}
+        </div>
+      )}
       {chat && <JobChat job={chat.job} title={chat.title} onClose={() => setChat(null)} />}
     </section>
   );
@@ -134,7 +146,7 @@ function Approve({ view: v }: { view: RunView }) {
   const [error, setError] = useState<string | null>(null);
   const a = v.approval!;
   const answer = async (approve: boolean) => {
-    if (approve && !confirm(`Run "${a.label || a.step_id}" on this run? Only this run; the workflow still asks next time.`)) return;
+    if (approve && !await ask({ title: `Run “${a.label || a.step_id}” this time?`, lines: ["The workflow will ask again next time."], confirm: "Approve and run" })) return;
     setBusy(approve ? "yes" : "no");
     setError(null);
     try {
@@ -174,6 +186,8 @@ export function JobChat({ job, title, onClose }: { job: string; title: string; o
     qc.setQueryData<Chat>(key, (c) => (c ? { ...c, running: true, messages: [...c.messages, { id: -Date.now(), session_id: c.session?.id ?? "", role: "user", kind: "text", content: text, meta: null, created_at: new Date().toISOString() }] } : c));
     try {
       await api.jobChatSend(job, text);
+      qc.invalidateQueries({ queryKey: ["workflow-runs", "project"] });
+      qc.invalidateQueries({ queryKey: ["workflow-run-view"] });
     } finally {
       qc.invalidateQueries({ queryKey: key });
     }

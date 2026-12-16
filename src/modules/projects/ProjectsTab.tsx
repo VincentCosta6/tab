@@ -1,3 +1,4 @@
+import { SidebarContent } from "../shell/Sidebar";
 // Projects: where you run a piece of work, or a whole business. Each has a
 // coordinator (one long-running chat that watches the project and answers
 // about it), its queue of threads, and what it knows: resources (sites,
@@ -20,12 +21,15 @@ import { ItemPane } from "../work/ItemPane";
 import { NewChat } from "../work/NewChat";
 import { actOnItem, type ItemAction } from "../work/optimistic";
 import { ProjectEditor, ProjectMark, ProjectNotes, useProjectTint, useRememberedProject } from "../work/Projects";
-import { taskStatus, unread, useContextStatus, useSeen, type TaskStatus } from "../work/taskStatus";
+import { taskStatus, unread, useContextStatus, useMarkSeen, useSeen, type TaskStatus } from "../work/taskStatus";
 import { ProjectRouting } from "../work/Routing";
 import { QueueRow } from "../work/WorkTab";
 import { CompactMeter, CoordinatorSettings, HistoryDialog } from "./Compaction";
 import { AddResource, KnowledgeRail, KnowledgeView } from "./Knowledge";
+import { ProjectOverview } from "./ProjectDashboard";
+import { ProjectWorkflows } from "./ProjectWorkflows";
 import "./projects.css";
+import "./dashboard.css";
 
 export function ProjectsTab() {
   const { data: projects = [] } = useProjects();
@@ -37,7 +41,21 @@ export function ProjectsTab() {
   return (
     <div className="pjt">
       {project ? (
-        <ProjectPage key={project.id} project={project} switcher={<ProjectSwitcher projects={projects} current={project} onSelect={setSelected} onCreate={create} />} />
+        <ProjectPage key={project.id} project={project}
+          projectList={
+            <SidebarContent>
+              <nav className="sidebar-links" aria-label="Project list">
+                <h2>Projects</h2>
+                {projects.map((p) => (
+                  <button key={p.id} aria-current={p === project ? "true" : undefined} onClick={() => setSelected(p.id)}>
+                    <ProjectMark project={p} size={20} /><span>{p.name}</span>
+                  </button>
+                ))}
+                <button onClick={create}><Icon name="plus" size={16} /> New project</button>
+              </nav>
+            </SidebarContent>
+          }
+          switcher={<ProjectSwitcher projects={projects} current={project} onSelect={setSelected} onCreate={create} />} />
       ) : (
         <EmptyState icon="folder" title="No projects yet">
           Run a piece of work, or a whole business, as a project: a coordinator that watches it, its threads, and everything it knows.
@@ -53,7 +71,7 @@ export function ProjectsTab() {
 function useProjectPulse(projectId: string) {
   const { data: items = [] } = useProjectItems(projectId);
   const activity = useAgentActivity();
-  const open = items.filter((i) => i.state !== "done");
+  const open = items.filter((i) => i.state === "open");
   const you = open.filter((i) => ["needs_input", "failed"].includes(activity.get(i.id)?.status ?? "")).length;
   const working = open.filter((i) => activity.get(i.id)?.status === "working").length;
   return { open: open.length, you, working };
@@ -134,23 +152,26 @@ function SwitcherRow({ project: p, active, onPick }: { project: Project; active:
   );
 }
 
-type View = "home" | "queue" | "knowledge" | "notes" | "settings";
+type View = "overview" | "workflows" | "threads" | "queue" | "knowledge" | "notes" | "settings";
 
-function ProjectPage({ project, switcher }: { project: Project; switcher: React.ReactNode }) {
-  const [view, setView] = useState<View>("home");
+function ProjectPage({ project, switcher, projectList }: { project: Project; switcher: React.ReactNode; projectList: React.ReactNode }) {
+  const [view, setView] = useState<View>("overview");
+  const [runId, setRunId] = useState<string | null>(null);
+  const showWorkflows = (id?: string) => { setRunId(id ?? null); setView("workflows"); };
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [focus, setFocus] = useState<Focus>({ kind: "coordinator" });
-  const { data: items = [] } = useProjectItems(project.id);
+  const { data: items = [], isPending, isError, refetch } = useProjectItems(project.id);
   const { data: resources = [] } = useProjectResources(project.id);
   const { data: repos = [] } = useProjectRepos(project.id);
   const tint = useProjectTint(project.id);
-  const open = items.filter((i) => i.state !== "done").length;
-  const openThread = (id: string) => (setFocus({ kind: "item", id }), setView("home"));
-  // In a thread the chat gets the room: the queue folds to a strip that
-  // pops out on hover, and knowledge waits behind a button. Both remembered.
-  const inThread = view === "home" && focus.kind !== "coordinator";
-  const [pinned, setPinned] = useStoredFlag("tab.projects.queuePinned");
+  const open = items.filter((i) => i.state === "open").length;
+  const newThread = () => { setFocus({ kind: "new" }); setView("threads"); };
+  const openThread = (id: string) => (setFocus({ kind: "item", id }), setView("threads"));
+  // Threads can keep the queue in the sidebar or fold it into a hover strip.
+  // Remember that preference independently of the knowledge panel.
+  const inThread = view === "threads" && focus.kind !== "coordinator";
+  const [pinned, setPinned] = useStoredFlag("tab.projects.queuePinned", true);
   const [knowledge, setKnowledge] = useStoredFlag("tab.projects.knowledgeInThreads");
   const slim = inThread && !pinned;
   const rail = !inThread || knowledge;
@@ -161,8 +182,10 @@ function ProjectPage({ project, switcher }: { project: Project; switcher: React.
   }, [setPinned]);
 
   const tabs: { id: View; label: string; icon: string; count?: number }[] = [
-    { id: "home", label: "Home", icon: "sparkles" },
+    { id: "overview", label: "Overview", icon: "gauge" },
+    { id: "threads", label: "Threads", icon: "message" },
     { id: "queue", label: "Queue", icon: "inbox", count: open },
+    { id: "workflows", label: "Workflows", icon: "workflow" },
     { id: "knowledge", label: "Knowledge", icon: "files", count: resources.length + repos.length },
     { id: "notes", label: "Notes", icon: "pin" },
     { id: "settings", label: "Settings", icon: "settings" },
@@ -170,11 +193,11 @@ function ProjectPage({ project, switcher }: { project: Project; switcher: React.
 
   return (
     <div className={cx("pjt-page", tint.className)} style={{ ...tint.style, "--pc": project.color } as React.CSSProperties}>
-      <header className="pjt-head">
+      <header className="pjt-head" data-tauri-drag-region>
         {switcher}
-        <nav className="pjt-tabs" role="tablist">
+        <nav className="pjt-tabs" role="tablist" aria-label="Project pages" data-tauri-drag-region>
           {tabs.map((t) => (
-            <button key={t.id} role="tab" aria-selected={view === t.id} className={cx("pjt-tab", view === t.id && "on")} onClick={() => setView(t.id)}>
+            <button key={t.id} role="tab" aria-selected={view === t.id} className={cx("pjt-tab", view === t.id && "on")} onClick={() => t.id === "workflows" ? showWorkflows() : setView(t.id)}>
               <Icon name={t.icon} size={13} /> {t.label}{t.count ? <span className="pjt-tab-count">{t.count}</span> : null}
             </button>
           ))}
@@ -184,17 +207,27 @@ function ProjectPage({ project, switcher }: { project: Project; switcher: React.
             <Button size="sm" variant="ghost" icon="panel-right" className={cx(knowledge && "on")} aria-pressed={knowledge} onClick={() => setKnowledge((v) => !v)}
               title={knowledge ? "Hide the project's knowledge" : "Show the project's knowledge beside the thread"}>Knowledge</Button>
           )}
-          <Button size="sm" icon="plus" onClick={() => setAdding(true)}>Add resource</Button>
-          <Button size="sm" variant="primary" icon="message" onClick={() => (setFocus({ kind: "new" }), setView("home"))}>New thread</Button>
+          <Button size="sm" title="Add resource" icon="plus" onClick={() => setAdding(true)}>Add resource</Button>
+          <Button size="sm" variant="primary" title="New thread" icon="message" onClick={newThread}>New thread</Button>
         </span>
       </header>
       <div className="pjt-body">
-        {view === "home" && (
-          <div className={cx("pjh", slim && "slim", !rail && "no-rail")}>
+        {(slim || view !== "threads") && projectList}
+        {view === "overview" && (isPending ? <div className="skeleton" /> : isError ? (
+          <EmptyState icon="alert" title="Couldn’t load the project"><Button size="sm" onClick={() => void refetch()}>Retry</Button></EmptyState>
+        ) : (
+          <ProjectOverview project={project} items={items} repos={repos} onThread={openThread} onNewThread={newThread} onQueue={() => setView("queue")}
+            onCoordinator={() => { setFocus({ kind: "coordinator" }); setView("threads"); }} onWorkflows={showWorkflows} />
+        ))}
+        {view === "workflows" && <ProjectWorkflows project={project} initialRun={runId} onItem={openThread} />}
+        {view === "threads" && (
+          <div className={cx("pjh", inThread && "thread-open", slim && "slim", !rail && "no-rail")}>
             {slim ? (
               <QueueStrip project={project} items={items} focus={focus} onFocus={setFocus} onPin={() => setPinned(() => true)} />
             ) : (
-              <ProjectQueue project={project} items={items} focus={focus} onFocus={setFocus} onPin={inThread ? () => setPinned(() => false) : undefined} pinned />
+              <SidebarContent>
+                <ProjectQueue project={project} items={items} focus={focus} onFocus={setFocus} onPin={inThread ? () => setPinned(() => false) : undefined} pinned />
+              </SidebarContent>
             )}
             <Center project={project} focus={focus} onFocus={setFocus} />
             {rail && <KnowledgeRail project={project} onAdd={() => setAdding(true)} onSeeAll={() => setView("knowledge")} onEditRules={() => setView("settings")} />}
@@ -235,9 +268,12 @@ function ProjectPage({ project, switcher }: { project: Project; switcher: React.
 
 type Focus = { kind: "coordinator" } | { kind: "item"; id: string } | { kind: "new" };
 
-/** The middle of Home: the coordinator, or a thread opened from the queue, or a new one. */
+/** The middle of Threads: the coordinator, or a thread opened from the queue, or a new one. */
 function Center({ project, focus, onFocus }: { project: Project; focus: Focus; onFocus: (f: Focus) => void }) {
   const qc = useQueryClient();
+  const activity = useAgentActivity();
+  const itemId = focus.kind === "item" ? focus.id : null;
+  useMarkSeen(itemId, itemId ? activity.get(itemId) : undefined);
   const act = async (item: QueueItem, action: ItemAction) => {
     if (await actOnItem(qc, item, action).catch(() => false)) {
       qc.invalidateQueries({ queryKey: keys.projectItems(project.id) });
@@ -248,7 +284,7 @@ function Center({ project, focus, onFocus }: { project: Project; focus: Focus; o
   return (
     <div className="pjh-center">
       {focus.kind === "item" ? (
-        <ItemPane key={focus.id} id={focus.id} onAct={act} onSelect={(id) => onFocus({ kind: "item", id })} />
+        <ItemPane key={focus.id} id={focus.id} focusChat={1} onAct={act} onSelect={(id) => onFocus({ kind: "item", id })} />
       ) : (
         <NewChat project={project.id} onStarted={(id) => (qc.invalidateQueries({ queryKey: keys.projectItems(project.id) }), onFocus({ kind: "item", id }))} />
       )}
@@ -311,7 +347,7 @@ function Coordinator({ project }: { project: Project }) {
         <div className="pjh-transcript"><Transcript chat={chat} onSend={send} /></div>
       )}
       {error && <div className="chat-error"><Icon name="x-circle" size={14} /> {error}</div>}
-      <Composer chat={chat} onSend={send} placeholder="Ask about the project, or tell the coordinator what to do…" />
+      <Composer key={project.id} draftKey={`project:${project.id}`} chat={chat} onSend={send} placeholder="Ask about the project, or tell the coordinator what to do…" />
     </div>
   );
 }
@@ -349,7 +385,7 @@ function useQueueGroups(items: QueueItem[]) {
 }
 
 /**
- * The project's threads, by what they're waiting on. On Home it starts with
+ * The project's threads, by what they're waiting on. In Threads it starts with
  * the coordinator; `onPin` adds the button that folds it back to a strip.
  */
 function ProjectQueue({ project, items, focus, onFocus, onPin, pinned, full }: {
@@ -360,7 +396,7 @@ function ProjectQueue({ project, items, focus, onFocus, onPin, pinned, full }: {
   const selected = focus?.kind === "item" ? focus.id : null;
 
   return (
-    <section className={cx("pjq", full && "full")}>
+    <section className={cx("pjq", full && "full")} style={{ "--pc": project.color } as React.CSSProperties}>
       {focus && (
         <div className="pjq-top">
           <button className={cx("pjq-coord", focus.kind === "coordinator" && "on")} onClick={() => onFocus({ kind: "coordinator" })}>
@@ -442,12 +478,13 @@ function StripItem({ item, status, selected, onPick }: { item: QueueItem; status
 }
 
 /** A yes/no remembered in localStorage. */
-function useStoredFlag(key: string): [boolean, (f: (v: boolean) => boolean) => void] {
+function useStoredFlag(key: string, initial = false): [boolean, (f: (v: boolean) => boolean) => void] {
   const [on, setOn] = useState(() => {
     try {
-      return localStorage.getItem(key) === "1";
+      const saved = localStorage.getItem(key);
+      return saved === null ? initial : saved === "1";
     } catch {
-      return false;
+      return initial;
     }
   });
   const set = useCallback((f: (v: boolean) => boolean) => setOn((v) => {

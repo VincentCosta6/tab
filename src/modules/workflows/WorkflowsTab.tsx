@@ -1,3 +1,4 @@
+import { SidebarContent } from "../shell/Sidebar";
 // The workflow builder: a list of workflows, a canvas showing one as a flow
 // (trigger, then steps), an inspector whose forms come from each action's
 // descriptor, the runs log, and an assistant that builds workflows for you.
@@ -5,7 +6,8 @@
 // Everything a step can do comes from connector metadata (`actions` on each
 // connector), so a new connector action shows up here with no UI change.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ask } from "../../design/ConfirmDialog";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, cx, SourceIcon, StatusDot, Toggle } from "../../design/components";
 import { Icon } from "../../design/icons";
@@ -13,7 +15,7 @@ import { api, onEngineEvent } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
 import { useConnectors, useItems } from "../../lib/hooks";
 import type {
-  ActionField, ActionInfo, AgentKind, Change, Chat, Condition, ConnectorInfo, Effect, Issue, ModelFamily, Op, Placement, Runner, Step, StepRun, StepStats, StepStatus, Tone, Trigger, Workflow, WorkflowRun, RunStatus,
+  ActionField, ActionInfo, AgentKind, Change, Chat, Condition, ConnectorInfo, Effect, Issue, ModelFamily, Op, Placement, Project, Runner, Step, StepRun, StepStats, StepStatus, Tone, Trigger, Workflow, WorkflowRun, RunStatus,
 } from "../../lib/types";
 import harnessData from "../../../crates/tab-core/src/agents/harnesses.json";
 
@@ -31,6 +33,7 @@ import { RunExtras } from "./RunExtras";
 import { isDeclined, RerunButton, RerunOf, StepMetricsView } from "./RunStepDetails";
 import type { Prepared } from "./fixMessage";
 import { duration } from "./insights/format";
+import { clearProjectWorkflow, pendingProjectWorkflow, targetsProject } from "./projectLinks";
 import { takePendingRun } from "./runLinks";
 import { ideaMessage, ideaOf, takePendingIdea } from "./ideas";
 
@@ -124,7 +127,7 @@ function variables(w: Workflow, upTo: number, connectors: ConnectorInfo[]): { pa
     out.push(
       { path: "item.title", label: "Title" }, { path: "item.body", label: "Body" }, { path: "item.url", label: "Link" },
       { path: "item.actor", label: "From" }, { path: "item.context", label: "Where" }, { path: "item.kind", label: "Kind" },
-      { path: "item.score", label: "Score" }, { path: "item.id", label: "Item id" },
+      { path: "item.score", label: "Score" }, { path: "item.id", label: "Item id" }, { path: "item.project_id", label: "Project ID" },
     );
     const src = w.trigger.type === "item" ? w.trigger.sources : [];
     if (!src.length || src.includes("github")) out.push({ path: "item.metadata.repo", label: "Repo" }, { path: "item.metadata.number", label: "PR / issue #" });
@@ -157,9 +160,21 @@ export function WorkflowsTab() {
   const { data: list = [] } = useQuery({ queryKey: ["workflows"], queryFn: api.workflowsList, staleTime: 0 });
   const { data: templates = [] } = useQuery({ queryKey: ["workflow-templates"], queryFn: api.workflowTemplates });
   const { data: connectors = [] } = useConnectors();
-  const [openId, setOpenId] = useState<string | null>(() => localStorage.getItem("tab.workflow") || null);
-  const [draft, setDraft] = useState<Workflow | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [fromProject] = useState(pendingProjectWorkflow);
+  useEffect(() => { clearProjectWorkflow(fromProject); }, [fromProject]);
+  const [sourceProject, setSourceProject] = useState<Project | null>(fromProject?.project ?? null);
+  const [openId, setOpenId] = useState<string | null>(() => fromProject ? fromProject.workflow?.id ?? null : localStorage.getItem("tab.workflow") || null);
+  const [draft, setDraft] = useState<Workflow | null>(() => {
+    if (!fromProject) return null;
+    if (fromProject.workflow) return clone(fromProject.workflow);
+    const w = blank();
+    w.name = `${fromProject.project.name} workflow`;
+    if (w.trigger.type === "item") {
+      w.trigger.when = [{ field: "item.project_id", op: "equals", value: fromProject.project.id }];
+    }
+    return w;
+  });
+  const [dirty, setDirty] = useState(!!fromProject && !fromProject.workflow);
   const [selected, setSelected] = useState<string>("trigger");
   const [panel, setPanel] = useState<Panel>("edit");
   const [dry, setDry] = useState<WorkflowRun | null>(null);
@@ -167,6 +182,7 @@ export function WorkflowsTab() {
   const [error, setError] = useState<string | null>(null);
   const [testItem, setTestItem] = useState<string>("");
   const [view, setView] = useState<View>(() => {
+    if (fromProject) return "builder";
     const v = localStorage.getItem("tab.workflows.view");
     return v === "runs" || v === "builder" ? v : "factory";
   });
@@ -250,8 +266,12 @@ export function WorkflowsTab() {
     setDry(null);
   };
 
-  const open = (w: Workflow) => {
-    if (dirty && !confirm("Discard your unsaved changes?")) return;
+  const discard = () => ask({ title: "Discard your unsaved changes?", confirm: "Discard", danger: true });
+
+  const open = async (w: Workflow) => {
+    if (dirty && !await discard()) return;
+    setSourceProject(null);
+    setTestItem("");
     setView("builder");
     setDraft(clone(w));
     setOpenId(w.id || null);
@@ -260,11 +280,20 @@ export function WorkflowsTab() {
     setDry(null);
     setError(null);
     setDraftNote(null);
+    return true;
+  };
+
+  const openPanel = async (id: string, next: "insights" | "runs") => {
+    const workflow = list.find((w) => w.id === id);
+    if (!workflow) return;
+    if (draft?.id === id) setView("builder");
+    else if (!await open(workflow)) return;
+    setPanel(next);
   };
 
   // A suggestion's change, loaded unsaved for the person to review and save.
-  const applyDraft = (w: Workflow, from: { title: string; step_id?: string | null }) => {
-    if (dirty && !confirm("Discard your unsaved changes?")) return;
+  const applyDraft = async (w: Workflow, from: { title: string; step_id?: string | null }) => {
+    if (dirty && !await discard()) return;
     setDraft(clone(w));
     setDirty(true);
     setDry(null);
@@ -315,25 +344,33 @@ export function WorkflowsTab() {
   });
 
   const runNow = () => act("run", async () => {
-    if (!confirm("Run it for real now? Its write steps will change things.")) return;
+    if (!await ask({ title: "Run this workflow now?", lines: ["Its write steps will make real changes."], confirm: "Run" })) return;
     await api.workflowRun(draft!, testItem || null, false);
     setPanel("runs");
     await qc.invalidateQueries({ queryKey: ["workflow-runs"] });
   });
 
   const remove = () => act("delete", async () => {
-    if (!draft?.id) { setDraft(null); return; }
-    if (!confirm(`Delete "${draft.name}" and its run history?`)) return;
+    if (!draft?.id) {
+      if (dirty && !await discard()) return;
+      setSourceProject(null);
+      setDraft(null);
+      setDirty(false);
+      return;
+    }
+    if (!await ask({ title: `Delete “${draft.name}” and its run history?`, confirm: "Delete", danger: true })) return;
     await api.workflowDelete(draft.id);
+    setSourceProject(null);
     setDraft(null);
     setOpenId(null);
     setDirty(false);
     await qc.invalidateQueries({ queryKey: ["workflows"] });
   });
 
-  const askAi = () => {
-    if (dirty && !confirm("Discard your unsaved changes?")) return;
+  const askAi = async (idea?: Prepared) => {
+    if (dirty && !await discard()) return;
     setView("builder");
+    setSourceProject(null);
     setDraft(blank());
     setOpenId(null);
     setDirty(false);
@@ -341,21 +378,20 @@ export function WorkflowsTab() {
     setDry(null);
     setError(null);
     setPanel("assistant");
+    setPrepared(idea ?? null);
+    return true;
   };
 
-  // A workflow idea from a finished task: a new draft, with the idea ready
-  // for the assistant.
-  const buildIdea = (p: Prepared) => {
-    askAi();
-    setPrepared(p);
-  };
+  // Read current dirty state even for an idea that arrived via a deep link.
+  const handleIdea = useEffectEvent(() => {
+    const idea = takePendingIdea();
+    if (idea) void askAi(idea);
+  });
   useEffect(() => {
-    const on = () => { const p = takePendingIdea(); if (p) buildIdea(p); };
+    const on = () => handleIdea();
     on();
     window.addEventListener("tab:open-idea", on);
     return () => window.removeEventListener("tab:open-idea", on);
-    // buildIdea reads the latest state through askAi's own checks.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { data: ideas = [] } = useQuery({
     queryKey: ["workflow-ideas"],
@@ -377,86 +413,88 @@ export function WorkflowsTab() {
 
   return (
     <div className={cx("wf", view === "builder" && panel === "insights" && "wf-wide")}>
-      <aside className="wf-list">
-        <header className="wf-list-head">
-          <h2>Workflows</h2>
-          <span className="wf-list-actions">
-            <Button size="sm" icon="sparkles" onClick={askAi} title="Describe a workflow and the assistant builds it">Ask AI</Button>
-            <Button size="sm" icon="plus" onClick={() => open(blank())}>New</Button>
-          </span>
-        </header>
-        <div className="wf-list-items">
-          <button className={cx("wf-list-item", view === "factory" && "active")} onClick={() => setView("factory")}>
-            <Icon name="gauge" size={14} className="subtle" />
-            <span className="wf-list-text">
-              <span className="wf-list-name">Factory</span>
-              <span className="subtle">How every workflow is doing</span>
+      <SidebarContent>
+        <aside className="wf-list">
+          <header className="wf-list-head">
+            <h2>Workflows</h2>
+            <span className="wf-list-actions">
+              <Button size="sm" icon="sparkles" onClick={() => void askAi()} title="Describe a workflow and the assistant builds it">Ask AI</Button>
+              <Button size="sm" icon="plus" onClick={() => open(blank())}>New</Button>
             </span>
-          </button>
-          <button className={cx("wf-list-item", view === "runs" && "active")} onClick={() => setView("runs")}>
-            <Icon name="list" size={14} className="subtle" />
-            <span className="wf-list-text">
-              <span className="wf-list-name">All runs</span>
-              <span className="subtle">{runsSummary(allRuns)}</span>
-            </span>
-          </button>
-          <div className="wf-list-sep" />
-          {list.map((w) => {
-            const last = lastRun.get(w.id);
-            return (
-              <button key={w.id} className={cx("wf-list-item", view === "builder" && draft?.id === w.id && "active")} onClick={() => (draft?.id === w.id ? setView("builder") : open(w))}>
-                <span className={cx("wf-dot", w.enabled && "on")} title={w.enabled ? "On" : "Off"} />
-                <span className="wf-list-text">
-                  <span className="wf-list-name">{w.name}</span>
-                  <span className="subtle">{describeTrigger(w.trigger, connectors)}</span>
-                  {last && <span className={cx("subtle", "wf-list-last", `tone-${runBadge(last).tone}`)}>{runBadge(last).label} {timeAgo(last.started_at)}</span>}
-                </span>
-                {w.created_by === "agent" && <Icon name="sparkles" size={12} className="subtle" />}
-              </button>
-            );
-          })}
-          {!list.length && <p className="subtle wf-empty-note">No workflows yet. Start from a template, describe one to the assistant, or build one.</p>}
-        </div>
-        {ideas.length > 0 && (
-          <>
-            <h4 className="label-sm wf-templates-head" title="Tasks you finished by hand that could run by themselves next time">Ideas from your tasks</h4>
-            <div className="wf-templates">
-              {ideas.map(({ item, idea }) => (
-                <div key={item.id} className="wf-idea-row">
-                  <button className="wf-template" title={idea.why} onClick={() => { buildIdea(ideaMessage(item, idea)); void dropIdea(item.id); }}>
-                    <strong>{idea.name}</strong>
-                    <span className="subtle">From “{item.title}”</span>
-                  </button>
-                  <button className="wf-idea-drop" title="Not now" aria-label={`Dismiss ${idea.name}`} onClick={() => void dropIdea(item.id)}><Icon name="x" size={12} /></button>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-        <h4 className="label-sm wf-templates-head">Start from a template</h4>
-        <div className="wf-templates">
-          {templates.map((t) => (
-            <button key={t.name} className="wf-template" onClick={() => open({ ...clone(t), id: "", created_by: "template" })}>
-              <strong>{t.name}</strong>
-              <span className="subtle">{t.description}</span>
+          </header>
+          <div className="wf-list-items">
+            <button className={cx("wf-list-item", view === "factory" && "active")} onClick={() => setView("factory")}>
+              <Icon name="gauge" size={14} className="subtle" />
+              <span className="wf-list-text">
+                <span className="wf-list-name">Factory</span>
+                <span className="subtle">How every workflow is doing</span>
+              </span>
             </button>
-          ))}
-        </div>
-      </aside>
+            <button className={cx("wf-list-item", view === "runs" && "active")} onClick={() => setView("runs")}>
+              <Icon name="list" size={14} className="subtle" />
+              <span className="wf-list-text">
+                <span className="wf-list-name">All runs</span>
+                <span className="subtle">{runsSummary(allRuns)}</span>
+              </span>
+            </button>
+            <div className="wf-list-sep" />
+            {list.map((w) => {
+              const last = lastRun.get(w.id);
+              return (
+                <button key={w.id} className={cx("wf-list-item", view === "builder" && draft?.id === w.id && "active")} onClick={() => (draft?.id === w.id ? setView("builder") : open(w))}>
+                  <span className={cx("wf-dot", w.enabled && "on")} title={w.enabled ? "On" : "Off"} />
+                  <span className="wf-list-text">
+                    <span className="wf-list-name">{w.name}</span>
+                    <span className="subtle">{describeTrigger(w.trigger, connectors)}</span>
+                    {last && <span className={cx("subtle", "wf-list-last", `tone-${runBadge(last).tone}`)}>{runBadge(last).label} {timeAgo(last.started_at)}</span>}
+                  </span>
+                  {w.created_by === "agent" && <Icon name="sparkles" size={12} className="subtle" />}
+                </button>
+              );
+            })}
+            {!list.length && <p className="subtle wf-empty-note">No workflows yet. Start from a template, describe one to the assistant, or build one.</p>}
+          </div>
+          {ideas.length > 0 && (
+            <>
+              <h4 className="label-sm wf-templates-head" title="Tasks you finished by hand that could run by themselves next time">Ideas from your tasks</h4>
+              <div className="wf-templates">
+                {ideas.map(({ item, idea }) => (
+                  <div key={item.id} className="wf-idea-row">
+                    <button className="wf-template" title={idea.why} onClick={async () => { if (await askAi(ideaMessage(item, idea))) void dropIdea(item.id); }}>
+                      <strong>{idea.name}</strong>
+                      <span className="subtle">From “{item.title}”</span>
+                    </button>
+                    <button className="wf-idea-drop" title="Not now" aria-label={`Dismiss ${idea.name}`} onClick={() => void dropIdea(item.id)}><Icon name="x" size={12} /></button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          <h4 className="label-sm wf-templates-head">Start from a template</h4>
+          <div className="wf-templates">
+            {templates.map((t) => (
+              <button key={t.name} className="wf-template" onClick={() => open({ ...clone(t), id: "", created_by: "template" })}>
+                <strong>{t.name}</strong>
+                <span className="subtle">{t.description}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+      </SidebarContent>
 
       {view === "factory" ? (
-        <Factory workflows={list} onOpen={(id) => { const w = list.find((x) => x.id === id); if (w) { if (draft?.id === id) setView("builder"); else open(w); setPanel("insights"); } }} />
+        <Factory workflows={list} onOpen={(id) => void openPanel(id, "insights")} />
       ) : view === "runs" ? (
-        <AllRuns runs={allRuns} workflows={list} focus={linkedRun} onOpenWorkflow={(id) => { const w = list.find((x) => x.id === id); if (w) { if (draft?.id === id) setView("builder"); else open(w); setPanel("runs"); } }} />
+        <AllRuns runs={allRuns} workflows={list} focus={linkedRun} onOpenWorkflow={(id) => void openPanel(id, "runs")} />
       ) : draft ? (
         <>
           <section className="wf-main">
-            <header className="wf-bar">
+            <header className="wf-bar" data-tauri-drag-region>
               <input className="wf-name" value={draft.name} onChange={(e) => edit((w) => (w.name = e.target.value))} aria-label="Workflow name" />
               {draft.created_by === "agent" && <Badge tone="accent" icon="sparkles">AI draft</Badge>}
               {dirty ? <Badge tone="warning">Unsaved</Badge> : draft.id && <span className="subtle wf-version">v{draft.version}</span>}
               <span className="wf-bar-spacer" />
-              <TestItemPicker value={testItem} onChange={setTestItem} />
+              <TestItemPicker projectId={sourceProject && targetsProject(draft, sourceProject.id) ? sourceProject.id : undefined} value={testItem} onChange={setTestItem} />
               <Button size="sm" icon="eye" onClick={runDry} disabled={!!busy}>{busy === "dry" ? "Running…" : "Dry run"}</Button>
               {draft.trigger.type === "manual" && draft.id && <Button size="sm" icon="zap" onClick={runNow} disabled={!!busy || dirty}>Run now</Button>}
               <Button size="sm" variant={dirty ? "primary" : "secondary"} icon="check" onClick={save} disabled={!dirty || !!busy}>Save</Button>
@@ -468,6 +506,14 @@ export function WorkflowsTab() {
             </header>
             {error && <div className="wf-error"><Icon name="alert" size={13} /> {error}</div>}
             {dry && <DryRunBanner run={dry} onClose={() => setDry(null)} />}
+            {sourceProject && (
+              <div className="wf-draft-note">
+                <Icon name="folder" size={14} />
+                {targetsProject(draft, sourceProject.id)
+                  ? <span>The project condition limits this trigger to items in <strong>{sourceProject.name}</strong>.</span>
+                  : <span>This workflow can run outside <strong>{sourceProject.name}</strong>. Edits affect the shared workflow.</span>}
+              </div>
+            )}
             {draftNote && dirty && (
               <div className="wf-draft-note" role="status">
                 <Icon name="sparkles" size={13} />
@@ -547,7 +593,7 @@ export function WorkflowsTab() {
           <p className="subtle">A workflow starts when something happens (a review request, a CI failure, a newsletter, a time of day) and runs steps your connections offer: comment, label, snooze, create a task, signal other workflows.</p>
           <div className="wf-blank-actions">
             <Button variant="primary" icon="plus" onClick={() => open(blank())}>New workflow</Button>
-            <Button icon="sparkles" onClick={askAi}>Describe it to the assistant</Button>
+            <Button icon="sparkles" onClick={() => void askAi()}>Describe it to the assistant</Button>
           </div>
         </section>
       )}
@@ -704,7 +750,7 @@ function AddMenu({ connectors, workflow, onPick, onClose }: { connectors: Connec
     .map((c) => ({ c, actions: c.actions!.filter((a) => !q || `${a.label} ${a.description} ${c.name}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => Number(fits(b)) - Number(fits(a))) }))
     .filter((g) => g.actions.length);
   return (
-    <div className="wf-add-menu" ref={ref}>
+    <div className="wf-add-menu" ref={ref} role="menu" aria-label="Add step">
       <input autoFocus placeholder="Find an action…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="wf-add-scroll">
         {!q && (
@@ -749,8 +795,9 @@ function DryRunBanner({ run, onClose }: { run: WorkflowRun; onClose: () => void 
   );
 }
 
-function TestItemPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
-  const { data: items = [] } = useItems("open", "");
+function TestItemPicker({ projectId, value, onChange }: { projectId?: string; value: string; onChange: (id: string) => void }) {
+  const { data = [] } = useItems("open", "");
+  const items = projectId ? data.filter((i) => i.project_id === projectId) : data;
   return (
     <select className="wf-select wf-test-item" value={value} onChange={(e) => onChange(e.target.value)} title="The item dry runs use">
       <option value="">Test on: no item</option>
@@ -1291,7 +1338,7 @@ function RunsPanel({ workflow, focus }: { workflow: Workflow; focus?: string | n
   );
 }
 
-function RunDetail({ run: r, onOpen }: { run: WorkflowRun; onOpen?: (id: string) => void }) {
+export function RunDetail({ run: r, onOpen, onItem }: { run: WorkflowRun; onOpen?: (id: string) => void; onItem?: (id: string) => void }) {
   return (
             <div className="wf-run-body">
               <RerunOf run={r} onOpen={onOpen} />
@@ -1315,7 +1362,7 @@ function RunDetail({ run: r, onOpen }: { run: WorkflowRun; onOpen?: (id: string)
               ))}
               <div className="wf-run-actions">
                 <RerunButton run={r} onOpen={onOpen} />
-                {r.item_id && <Button size="sm" icon="external" onClick={() => openItem(r.item_id!)}>Open the item and its timeline</Button>}
+                {r.item_id && <Button size="sm" icon="external" onClick={() => (onItem ?? openItem)(r.item_id!)}>{onItem ? "Open thread" : "Open the item and its timeline"}</Button>}
               </div>
             </div>
   );
@@ -1359,7 +1406,7 @@ function AllRuns({ runs, workflows, focus, onOpenWorkflow }: { runs: WorkflowRun
   const exists = new Set(workflows.map((w) => w.id));
   return (
     <section className="wf-main wf-allruns">
-      <header className="wf-bar">
+      <header className="wf-bar" data-tauri-drag-region>
         <h2 className="wf-allruns-title">All runs</h2>
         <span className="wf-bar-spacer" />
         <div className="wf-seg" role="tablist">

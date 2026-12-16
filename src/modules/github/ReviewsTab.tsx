@@ -1,3 +1,4 @@
+import { SidebarContent } from "../shell/Sidebar";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Badge, Button, EmptyState, PageHeader, Tabs } from "../../design/components";
@@ -85,9 +86,24 @@ export function ReviewsTab() {
   };
   const merged = () => task && offerDone({ itemId: task, message: "Pull request merged", icon: "git-merge", tone: "merged", back: from ?? { tab: "reviews", itemId: null } });
 
+  const sidebar = pulls.length > 0 && (
+    <SidebarContent>
+      <nav className="sidebar-links" aria-label="Queued pull requests">
+        <h2>In your queue</h2>
+        {pulls.map((p) => (
+          <button key={p.id} title={p.title} aria-current={p === (current ?? queued) ? "true" : undefined}
+            onClick={() => { setLinked(null); setOpen(p.id); }}>
+            <Icon name="git-pull-request" size={15} /><span>{p.title}</span>
+          </button>
+        ))}
+      </nav>
+    </SidebarContent>
+  );
+
   if (pr)
     return (
       <div className="review-page">
+        {sidebar}
         <Suspense fallback={<div className="skeleton" />}>
           <ReviewView key={`${pr.repo}#${pr.number}`} repo={pr.repo} number={pr.number} sample={sample} item={current ?? queued} onBack={back} onMerged={merged} />
         </Suspense>
@@ -96,6 +112,7 @@ export function ReviewsTab() {
 
   return (
     <div className="page page-narrow">
+      {sidebar}
       <PageHeader title="Reviews" subtitle="Pull requests in your queue. Open one to review it in the built-in editor." />
       <div className="page-tabs">
         <Tabs<Group>

@@ -47,6 +47,7 @@ function fixed(g: CloudGap, s: McpServerInfo | undefined, st: McpCloudState | un
  */
 export function CloudGaps({ itemId, runId }: { itemId?: string; runId?: string }) {
   const { data: all = [] } = useCloudGaps();
+  const [expanded, setExpanded] = useState(false);
   const [hidden, setHidden] = useState(dismissed);
   const jobs = all.filter((j) => (itemId ? j.item_id === itemId : j.run_id === runId) && !hidden.has(j.job_id));
   if (!jobs.length) return null;
@@ -55,7 +56,19 @@ export function CloudGaps({ itemId, runId }: { itemId?: string; runId?: string }
     localStorage.setItem(DISMISSED, JSON.stringify([...next].slice(-200)));
     setHidden(next);
   };
-  return <>{jobs.map((j) => <JobCard key={j.job_id} job={j} onDismiss={() => dismiss(j.job_id)} />)}</>;
+  const cards = jobs.map((j) => <JobCard key={j.job_id} job={j} onDismiss={() => dismiss(j.job_id)} />);
+  if (!itemId) return <>{cards}</>;
+  const missing = [...new Set(jobs.flatMap((job) => job.missing.map((g) => g.name || g.connection)))];
+  return (
+    <section aria-label="Cloud access">
+      <button className="activity-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <Icon name="cloud" size={14} />
+        <span>Missing in tab cloud · {missing.join(", ")}</span>
+        <Icon name="chevron-right" size={12} />
+      </button>
+      <div hidden={!expanded}>{cards}</div>
+    </section>
+  );
 }
 
 function JobCard({ job, onDismiss }: { job: JobGaps; onDismiss: () => void }) {

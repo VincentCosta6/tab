@@ -22,7 +22,10 @@
 
 /* Header */
 .rv-header { display: grid; gap: 6px; padding: 10px var(--space-4) 10px var(--space-3); border-bottom: 1px solid var(--border); background: var(--bg-raised); position: relative; z-index: 5; }
+.os-macos .rv-takeover .rv-header { padding-left: var(--window-controls); }
+.os-windows .rv-takeover { top: 46px; }
 .rv-header-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.rv-header-row > .badge { white-space: nowrap; flex: none; }
 .rv-title { min-width: 0; flex: 0 1 auto; }
 .rv-title h1 { margin: 0; font-size: var(--text-lg); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.005em; }
 .rv-title h1 .subtle { font-weight: 400; }

@@ -92,6 +92,59 @@ pub fn statuses(
     Ok(item_statuses(&runs, &agents, now))
 }
 
+/// Small enough to refresh as the dashboard changes. Step inputs, outputs
+/// and approval details are fetched only when the person opens the run.
+#[derive(Debug, Serialize)]
+pub struct ProjectRun {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub item_id: String,
+    pub item_title: String,
+    pub started_at: DateTime<Utc>,
+    pub status: RunStatus,
+    pub state: Option<ItemWorkflowState>,
+    pub declined: bool,
+}
+
+pub fn project_runs(
+    store: &Store,
+    project_id: &str,
+    pending: &dyn Fn(&str) -> bool,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Vec<ProjectRun>> {
+    let (runs, titles): (Vec<_>, Vec<_>) = store
+        .workflow_runs_for_project(project_id, now)?
+        .into_iter()
+        .unzip();
+    let agents = agents_of(store, &runs, pending)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (r, item_title) in runs.into_iter().zip(titles) {
+        let Some(item_id) = r.item_id.clone() else {
+            continue;
+        };
+        let newest = !matches!(r.status, RunStatus::Stopped | RunStatus::LoopStopped)
+            && seen.insert((item_id.clone(), r.workflow_id.clone()));
+        let state = run_state(&r, &agents, newest, now);
+        if out.len() >= 100 && state.is_none() {
+            continue;
+        }
+        out.push(ProjectRun {
+            declined: r.declined(),
+            id: r.id,
+            workflow_id: r.workflow_id,
+            workflow_name: r.workflow_name,
+            item_id,
+            item_title,
+            started_at: r.started_at,
+            status: r.status,
+            state,
+        });
+    }
+    Ok(out)
+}
+
 /// An agent step's chat.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AgentLink {

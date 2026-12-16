@@ -59,7 +59,10 @@ function statuses(vs: RunView[]): ItemWorkflowStatus[] {
   });
 }
 
+const chats = new Map<string, Chat>();
 function jobChat(job: string): Chat {
+  const saved = chats.get(job);
+  if (saved) return saved;
   const now = new Date().toISOString();
   const session: Session = { id: `${job}-chat`, item_id: null, agent: "claude_code", agent_session_id: null, title: "Workflow job", status: job === "qjob-4" ? "needs_input" : "idle", cwd: "~/code/shop", created_at: ago(25), updated_at: now };
   return {
@@ -95,7 +98,21 @@ export function queueWorkflowMock(cmd: string, args: Record<string, any>, env: {
       return r;
     }
     case "job_chat_open": return jobChat(args.jobId);
-    case "job_chat_send": return jobChat(args.jobId).session;
+    case "job_chat_send": {
+      const chat = jobChat(args.jobId);
+      const now = ago(0);
+      const session: Session = { ...chat.session!, status: "working", updated_at: now };
+      chats.set(args.jobId, { ...chat, session, running: true, messages: [...chat.messages, {
+        id: chat.messages.length + 1, session_id: session.id, role: "user", kind: "text", content: args.text, meta: null, created_at: now,
+      }] });
+      views = views.map((v) => {
+        if (!v.agents.some((a) => a.job === args.jobId && a.needs_you)) return v;
+        const agents = v.agents.map((a) => a.job === args.jobId ? { ...a, needs_you: false, status: "working" as const } : a);
+        return { ...v, agents, state: "waiting_on_agent" };
+      });
+      env.emit({ type: "session_changed", session });
+      return session;
+    }
   }
   return NOT_HANDLED;
 }
