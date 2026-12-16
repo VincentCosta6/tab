@@ -95,7 +95,7 @@ export interface ContextStatus {
 /** A link's bar and autofix state in one task's chat (`tab_domain::autofix::Watch`). */
 export interface AutofixWatch {
   item_id: string; url: string; enabled: boolean; dismissed: boolean;
-  active_at: string; next_at: string | null; checked_at: string | null; head: string | null; handled: string[];
+  enabled_at?: string | null; active_at: string; next_at: string | null; checked_at: string | null; head: string | null; handled: string[];
   /** What the last look found: "All clear", "Gave the agent 2 problems". */
   last: string | null;
 }
@@ -1185,6 +1185,8 @@ export interface AgentConfig {
   permission_mode: string;
   /** Claude Code's reasoning effort (low … max). Empty uses the person's own Claude Code setting. */
   effort?: string;
+  chat_view?: "results" | "transcript";
+  brief_replies?: boolean;
   suggest_replies?: boolean;
   /** When a chat task is marked done, suggest a workflow when the work could have been one. On unless turned off. */
   workflow_ideas?: boolean;
@@ -1193,7 +1195,7 @@ export interface AgentConfig {
   strict?: boolean;
   /** Harnesses whose chats run through the Agent Client Protocol (a preview). */
   acp?: string[];
-  /** Turn autofix on for new PRs in a task's Context: the last choice in a PR bar. */
+  /** Turn autofix on for new PRs in a task's Context by default. */
   autofix?: boolean;
   budget: BudgetConfig;
 }

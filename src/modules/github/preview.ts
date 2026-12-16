@@ -1,7 +1,7 @@
 import type { LinkPreview } from "../../lib/links";
 import type { LinkSummary, Status } from "../../lib/types";
 
-const checkStatus: Record<string, Status> = {
+export const checkStatus: Record<string, Status> = {
   failing: { label: "CI failing", tone: "danger", icon: "x-circle" },
   pending: { label: "CI running", tone: "warning", icon: "clock" },
   passing: { label: "CI passing", tone: "success", icon: "check-circle" },
@@ -52,6 +52,7 @@ export function toPreview(s: LinkSummary): LinkPreview {
   if (s.open_threads) facts.push(["Threads", `${s.open_threads} unresolved`]);
   if (s.state === "open" && s.merge_state && mergeLabel[s.merge_state]) facts.push(["Merge", mergeLabel[s.merge_state]]);
   return {
+    pull: s,
     title: s.title,
     status: linkStatus(s),
     author: s.author,

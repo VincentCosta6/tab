@@ -96,11 +96,11 @@ const initialSteps = (): Record<StepId, StepState> => ({
 /** Workspaces already prepared this session, so reopening a PR is instant. */
 const ready = new Map<string, ReviewWorkspace>();
 
-export function useWorkspace(pr: PullReview | undefined): Boot {
+export function useWorkspace(pr: PullReview | undefined, startRemote = false): Boot {
   const [steps, setSteps] = useState(initialSteps);
   const [ws, setWs] = useState<ReviewWorkspace | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [remote, setRemote] = useState(false);
+  const [remote, setRemote] = useState(startRemote);
   const [attempt, setAttempt] = useState(0);
   const id = pr ? `${pr.repo}#${pr.number}@${pr.head_sha}` : "";
 

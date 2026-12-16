@@ -1,0 +1,92 @@
+.settings {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.settings-nav { display: flex; flex-direction: column; padding: 12px 6px 0; gap: 10px; height: 100%; }
+.settings-search, .settings-history {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.settings-search { gap: 6px; padding: 0 10px; min-height: 30px; color: var(--fg-subtle); }
+.settings-search:focus-within { outline: 2px solid var(--focus); }
+.settings-search input { min-width: 0; flex: 1; background: none; color: var(--fg); border: 0; padding: 0; outline: 0; }
+.settings-search button, .settings-history button { border: 0; background: transparent; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.settings-categories { min-height: 0; overflow: auto; scrollbar-width: thin; padding-bottom: 6px; }
+.settings-categories p { padding-inline: 10px; }
+.settings-nav-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px; border: 0;
+  border-radius: 8px; color: var(--fg); background: none; text-align: left; cursor: pointer;
+  font-size: var(--text-md); font-weight: 500;
+}
+.settings-nav-item.group-start { margin-top: 13px; }
+.settings-nav-item:hover { background: var(--bg-hover); }
+.settings-nav-item.active { font-weight: 650; background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.settings-nav-item:focus-visible { outline-offset: -2px; }
+.settings-label { flex: 1; }
+.settings-label small { display: block; font-size: var(--text-xs); color: var(--fg-subtle); font-weight: 400; }
+.settings-icon {
+  --tile: var(--fg-subtle);
+  display: grid; place-items: center; width: 21px; height: 21px; color: white; border-radius: 6px;
+  background: linear-gradient(color-mix(in srgb, var(--tile) 74%, white), var(--tile));
+  box-shadow: inset 0 .6px 0 #ffffff50, var(--shadow-sm);
+}
+[data-page="mcp"] .settings-icon { --tile: var(--accent-solid); width: 30px; height: 30px; border-radius: 10px; }
+[data-page="account"] .settings-icon { --tile: var(--chart-attended); }
+[data-page="hub"] .settings-icon, [data-page="storage"] .settings-icon { --tile: var(--chart-planned); }
+[data-page="agents"] .settings-icon { --tile: var(--chart-ok); }
+[data-page="ranking"] .settings-icon { --tile: var(--chart-unplanned); }
+[data-page="browser"] .settings-icon { --tile: var(--accent-solid); }
+[data-page="updates"] .settings-icon { --tile: var(--chart-failed); }
+.settings-toolbar { display: flex; align-items: center; gap: 12px; padding: 12px 18px; }
+.settings-toolbar h1 { font-size: var(--text-lg); margin: 0; font-weight: 650; }
+.settings-history { padding: 2px; box-shadow: inset 0 0 0 .5px var(--border); }
+.settings-history::before { content: ""; order: 1; height: 16px; width: 1px; background: var(--border-strong); }
+.settings-history button { height: 28px; width: 33px; border-radius: var(--radius-pill); }
+.settings-history button:first-child svg { transform: rotate(180deg); }
+.settings-history button:last-child { order: 2; }
+.settings-history button:disabled { cursor: default; opacity: .3; }
+.settings-history button:enabled:hover { background: var(--bg-hover); }
+.settings-body { min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.settings-page { container: settings / inline-size; flex: 1; width: 100%; margin-inline: auto; max-width: 748px; padding: 14px clamp(16px, 3vw, 36px) 30px; }
+.settings-page .section { margin-bottom: 26px; }
+.settings-page .section-header { padding-inline: 10px; margin-bottom: 9px; align-items: center; }
+.settings-page .section-title { font-size: var(--text-md); font-weight: 650; }
+.settings-page .section-description { color: var(--fg-subtle); }
+.settings-page .card { border: none; background: color-mix(in srgb, var(--fg) 4%, var(--bg)); border-radius: 12px; }
+.settings-page .card-padded { padding: 12px 14px; }
+.settings-page .form-row { align-items: center; padding-block: 10px; }
+.settings-page .card-padded > .form-row:first-child { padding-top: 0; }
+.settings-page .card-padded > .form-row:last-child { padding-bottom: 0; }
+.settings-page .form-label { gap: 1px; }
+.settings-page .form-label span { font-weight: 450; }
+.settings-page .form-control:has(> .toggle:only-child) { align-self: center; display: flex; }
+.settings-page .btn { border-radius: var(--radius-pill); }
+.settings-page .form-control:has(> .btn:only-child) { text-align: right; }
+.settings .settings-savebar { width: min(676px, 94%); }
+.chat-view-options { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 6px 5px 16px; }
+.chat-view-options button { display: grid; align-content: start; text-align: center; border: none; background: none; padding: 0; cursor: pointer; }
+.chat-view-options button > span { font-weight: 550; margin-top: 9px; }
+.chat-view-options small { color: var(--fg-subtle); font-size: var(--text-sm); }
+.chat-view-options [aria-pressed=true] .chat-sample { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chat-view-options button:hover .chat-sample { border-color: var(--focus); }
+.chat-sample {
+  display: flex; flex-direction: column; height: 128px; gap: 6px; align-items: start;
+  background: var(--bg); padding: 14px 12%; box-shadow: var(--shadow-sm); border: 1px solid var(--border); border-radius: 9px;
+}
+.sample-prompt { height: 14px; width: 43%; border-radius: 10px; align-self: end; background: var(--bg-selected); margin-bottom: 3px; }
+.sample-artifact { flex: 1; width: 61%; display: grid; place-items: center; border-radius: 5px; color: var(--tone-info-fg); background: var(--tone-info-bg); }
+.sample-link, .sample-tool { display: flex; align-items: center; height: 18px; width: 54%; gap: 6px; border-radius: 4px; padding: 0 6px; color: var(--tone-success-fg); background: var(--tone-success-bg); }
+.sample-tool { color: var(--fg-subtle); background: var(--bg-sunken); }
+.chat-sample i { height: 4px; width: 84%; border-radius: 4px; background: var(--border-strong); }
+.chat-sample i:nth-child(3n) { width: 94%; }
+.chat-sample i:nth-child(4n) { width: 52%; }
+.chat-sample div i { width: 60%; background: currentColor; opacity: .5; }
+@container settings (max-width: 420px) {
+  .chat-view-options { gap: 12px; padding-inline: 0; }
+  .chat-sample { padding: 12px; }
+  .sample-artifact, .sample-link, .sample-tool { width: 80%; }
+}

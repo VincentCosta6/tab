@@ -159,15 +159,14 @@ function Shell() {
   const navButton = (t: (typeof tabs)[number]) => {
     const shortcut = commands.find((c) => c.id === t.id)?.shortcut;
     return (
-      <button key={t.id} className={cx("nav-item", t.id === tab.id && "active")} aria-current={t.id === tab.id ? "page" : undefined}
+      <button key={t.id} className={cx("nav-item", t.id === tab.id && "active")} aria-current={t.id === tab.id ? "page" : undefined} aria-label={t.footer ? t.label : undefined}
         onClick={() => navigate(t.id)} title={shortcut ? `${t.label} (${shortcut})` : t.label}>
         <span className="nav-icon">
           {t.id === "work" ? <TabMark size={19} /> : <Icon name={t.icon} size={16} />}
           {t.id === "work" && <AgentBadge />}
           {t.id === "settings" && <UpdatesBadge onOpen={() => openSettings("updates")} />}
         </span>
-        <span>{t.label}</span>
-        {!t.footer && <kbd>{shortcut}</kbd>}
+        {!t.footer && <><span>{t.label}</span><kbd>{shortcut}</kbd></>}
       </button>
     );
   };

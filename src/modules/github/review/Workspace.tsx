@@ -72,7 +72,7 @@ function useDark() {
 let nonce = 0;
 
 /** `onMerged` runs once a merge from here goes through, so the host can offer closing the task. */
-export default function ReviewWorkspace({ repo, number, sample, item, onBack, onMerged }: { repo: string; number: number; sample: boolean; item?: QueueItem; onBack: () => void; onMerged?: () => void }) {
+export default function ReviewWorkspace({ repo, number, sample, item, fromChat, remote, onBack, onMerged }: { fromChat?: boolean; remote?: boolean; repo: string; number: number; sample: boolean; item?: QueueItem; onBack: () => void; onMerged?: () => void }) {
   const qc = useQueryClient();
   const dark = useDark();
   const pull = usePull(repo, number, sample);
@@ -81,13 +81,14 @@ export default function ReviewWorkspace({ repo, number, sample, item, onBack, on
   const [recent] = useState(() => Date.now() - pull.dataUpdatedAt < 30_000);
   const fresh = pull.isFetchedAfterMount || recent;
   const pr = fresh ? pull.data : undefined;
-  const boot = useWorkspace(pr);
+  const boot = useWorkspace(pr, remote);
+  const backLabel = fromChat ? "Back to chat" : undefined;
   const src = useSource(pr, boot.ws);
   const act = useActions(pr);
 
   const [panel, setPanel] = stored<Panel | null>("panel", "changes");
   const [mode, setMode] = stored<DiffMode>("mode", "split");
-  const [autoRead, setAutoRead] = stored("autoRead", true);
+  const [autoRead, setAutoRead] = stored(fromChat ? "chatAutoRead" : "autoRead", !fromChat);
   const [sideWidth, setSideWidth] = stored("sideWidth", 280);
   const [tabs, setTabs] = useState<Tab[]>([{ id: "changes", kind: "changes" }, { id: "overview", kind: "overview" }]);
   const [active, setActive] = useState("changes");
@@ -202,10 +203,14 @@ export default function ReviewWorkspace({ repo, number, sample, item, onBack, on
         <div className="rv-boot-card">
           <h2>Couldn't load {repo}#{number}</h2>
           <p className="rv-error">{String(pull.error)}</p>
-          <div className="rv-boot-actions"><button className="btn btn-secondary btn-md" onClick={onBack}>Back</button><button className="btn btn-primary btn-md" onClick={() => pull.refetch()}>Try again</button></div>
+          <div className="rv-boot-actions"><button className="btn btn-secondary btn-md" onClick={onBack}>{backLabel ?? "Back"}</button><button className="btn btn-primary btn-md" onClick={() => pull.refetch()}>Try again</button></div>
         </div>
       </div>
     );
+  if (remote && (!pr || !ctx)) return <div className="rv-boot"><div className="rv-boot-card">
+    <p>Loading changes for {repo} #{number}…</p>
+    <button className="btn btn-secondary btn-md" onClick={onBack}>{backLabel ?? "Back"}</button>
+  </div></div>;
   if (!pr || !ctx || boot.phase === "booting" || boot.phase === "error") return <Boot pr={pr ?? pull.data} loading={!pr} boot={boot} onBack={onBack} />;
 
   const local = boot.phase === "ready";
@@ -221,7 +226,7 @@ export default function ReviewWorkspace({ repo, number, sample, item, onBack, on
   return (
     <Ctx.Provider value={ctx}>
       <div className="rv">
-        <Header onBack={onBack} onMerged={onMerged} local={local} onRefresh={() => qc.invalidateQueries({ queryKey: keys.pull(repo, number) })} refreshing={pull.isFetching} />
+        <Header backLabel={backLabel} onBack={onBack} onMerged={onMerged} local={local} onRefresh={() => qc.invalidateQueries({ queryKey: keys.pull(repo, number) })} refreshing={pull.isFetching} />
         <LinkedWork url={pr.url} />
         {item && <ContextDrawer item={item} onSelect={openItem} />}
         <FixBanner ai={ctx.ai} local={boot.phase !== "remote"} />

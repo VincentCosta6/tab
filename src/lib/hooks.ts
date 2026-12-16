@@ -67,8 +67,10 @@ export function useChat(itemId: string | null) {
   });
 }
 
-export function useStream(sessionId: string | null | undefined) {
-  return useQuery({ queryKey: keys.stream(sessionId ?? ""), queryFn: () => "", enabled: false, initialData: "" }).data;
+export function useStream(sessionId: string | null | undefined, compact = false) {
+  return useQuery({ queryKey: keys.stream(sessionId ?? ""), queryFn: () => "", enabled: false, initialData: "",
+    select: (text: string) => compact && text ? "writing" : text,
+  }).data;
 }
 
 export function useConnectors() {

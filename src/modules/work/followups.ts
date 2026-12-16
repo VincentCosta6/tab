@@ -26,12 +26,12 @@ export function afterBlockers(items: QueueItem[]): QueueItem[] {
  * row of its own. Follow-ups keep the order they were made in, after the
  * ones they wait on.
  */
-export function nest(items: QueueItem[]): { top: QueueItem[]; children: Map<string, QueueItem[]> } {
+export function nest(items: QueueItem[], promote?: (id: string) => boolean): { top: QueueItem[]; children: Map<string, QueueItem[]> } {
   const ids = new Set(items.map((i) => i.id));
   const children = new Map<string, QueueItem[]>();
   const top: QueueItem[] = [];
   for (const i of items) {
-    if (i.parent_id && ids.has(i.parent_id)) children.set(i.parent_id, [...(children.get(i.parent_id) ?? []), i]);
+    if (i.parent_id && ids.has(i.parent_id) && !promote?.(i.id)) children.set(i.parent_id, [...(children.get(i.parent_id) ?? []), i]);
     else top.push(i);
   }
   for (const [p, c] of children) children.set(p, afterBlockers([...c].sort((a, b) => a.created_at.localeCompare(b.created_at))));

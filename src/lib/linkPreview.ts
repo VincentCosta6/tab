@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { parseLink } from "./links";
 
 /**
@@ -9,7 +9,12 @@ import { parseLink } from "./links";
  */
 export function useLinkPreview(url: string | null | undefined, enabled = true) {
   const link = parseLink(url);
-  const { data } = useQuery({
+  const { data, isError } = useQuery(linkPreviewOptions(link, enabled));
+  return { link, sum: data, isError };
+}
+
+export function linkPreviewOptions(link: ReturnType<typeof parseLink>, enabled = true) {
+  return queryOptions({
     queryKey: ["link-preview", link?.canonical ?? ""],
     queryFn: () => link!.preview!(),
     enabled: enabled && !!link?.preview,
@@ -28,5 +33,4 @@ export function useLinkPreview(url: string | null | undefined, enabled = true) {
       return d?.settling ? 5_000 : d?.active ? 15_000 : 60_000;
     },
   });
-  return { link, sum: data };
 }

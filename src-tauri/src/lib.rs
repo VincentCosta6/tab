@@ -170,6 +170,21 @@ struct LiveEngine(Arc<Core>);
 
 #[async_trait]
 impl EngineAccess for LiveEngine {
+    async fn update_chat_settings(
+        &self,
+        patch: tab_core::mcp::SettingsPatch,
+    ) -> anyhow::Result<()> {
+        // Apply only the approved preferences, against the latest config.
+        let mut current = self.0.config.lock().await;
+        let mut next = current.clone();
+        patch.apply(&mut next.agent);
+        next.save(&self.0.config_path)?;
+        self.0.hub.set_config(next.agent.clone()).await;
+        *current = next;
+        let _ = self.0.events.send(EngineEvent::ConfigChanged);
+        Ok(())
+    }
+
     async fn create_task(&self, task: NewTask) -> anyhow::Result<QueueItem> {
         let guard = self.0.engine.read().await;
         guard

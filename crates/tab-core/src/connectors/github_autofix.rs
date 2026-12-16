@@ -20,8 +20,11 @@ query($owner: String!, $name: String!, $number: Int!) {
           comments(last: 10) { nodes { databaseId author { login } body url } }
         }
       }
-      reviews(last: 20, states: CHANGES_REQUESTED) {
-        nodes { databaseId author { login } body url }
+      comments(last: 50) {
+        nodes { databaseId author { login } createdAt body url }
+      }
+      reviews(last: 20, states: [CHANGES_REQUESTED, COMMENTED]) {
+        nodes { databaseId author { login } state submittedAt body url }
       }
       commits(last: 1) {
         nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
@@ -84,6 +87,7 @@ fn report(repo: &str, n: u64, viewer: Option<&str>, pr: &Value) -> FixReport {
     if pr["mergeable"] == "CONFLICTING" {
         problems.push(FixProblem {
             kind: FixKind::Conflict,
+            posted_at: None,
             id: format!("conflict:{short}"),
             title: "The branch has merge conflicts with its base".into(),
             detail: None,
@@ -130,6 +134,7 @@ fn report(repo: &str, n: u64, viewer: Option<&str>, pr: &Value) -> FixReport {
         if failed {
             problems.push(FixProblem {
                 kind: FixKind::Check,
+                posted_at: None,
                 // The same check failing on a new commit is a new problem.
                 id: format!("check:{name}:{short}"),
                 title: name.to_string(),
@@ -147,14 +152,16 @@ fn report(repo: &str, n: u64, viewer: Option<&str>, pr: &Value) -> FixReport {
         let comments = list(t, "/comments/nodes");
         let author = |c: &Value| str_of(c, "/author/login").map(str::to_string);
         // New again only when someone other than tab's own account writes.
-        let last_other = comments
+        let Some(last_other) = comments
             .iter()
             .rev()
             .find(|c| viewer.is_none() || author(c).as_deref() != viewer)
-            .or(comments.last());
+        else {
+            continue;
+        };
         let Some(id) = str_of(t, "/id") else { continue };
-        let mark = last_other
-            .and_then(|c| c["databaseId"].as_u64())
+        let mark = last_other["databaseId"]
+            .as_u64()
             .map(|d| d.to_string())
             .unwrap_or_default();
         let place = match (str_of(t, "/path"), t["line"].as_u64()) {
@@ -175,6 +182,7 @@ fn report(repo: &str, n: u64, viewer: Option<&str>, pr: &Value) -> FixReport {
             .join("\n");
         problems.push(FixProblem {
             kind: FixKind::Thread,
+            posted_at: None,
             id: format!("thread:{id}:{mark}"),
             title: if t["isOutdated"].as_bool() == Some(true) {
                 format!("{place} (outdated)")
@@ -190,25 +198,45 @@ fn report(repo: &str, n: u64, viewer: Option<&str>, pr: &Value) -> FixReport {
         });
     }
 
-    for r in list(pr, "/reviews/nodes") {
-        let body = r["body"].as_str().unwrap_or("").trim();
-        let Some(id) = r["databaseId"].as_u64() else {
-            continue;
-        };
-        if body.is_empty() {
-            continue;
+    // Review bodies and conversation comments are separate GitHub objects.
+    // Existing change requests are actionable even when they predate opt-in.
+    for (source, timestamp, entries) in [
+        ("review", "/submittedAt", list(pr, "/reviews/nodes")),
+        ("comment", "/createdAt", list(pr, "/comments/nodes")),
+    ] {
+        for r in entries {
+            let body = r["body"].as_str().unwrap_or("").trim();
+            let Some(id) = r["databaseId"].as_u64() else {
+                continue;
+            };
+            let Some(author) = str_of(r, "/author/login") else {
+                continue;
+            };
+            if body.is_empty() || Some(author) == viewer {
+                continue;
+            }
+            let (kind, title, posted_at) = if r["state"] == "CHANGES_REQUESTED" {
+                (
+                    FixKind::Thread,
+                    format!("Changes requested by {author}"),
+                    None,
+                )
+            } else {
+                let Some(at) = str_of(r, timestamp).and_then(|s| s.parse().ok()) else {
+                    continue;
+                };
+                (FixKind::Comment, format!("Comment from {author}"), Some(at))
+            };
+            problems.push(FixProblem {
+                kind,
+                id: format!("{source}:{id}"),
+                title,
+                posted_at,
+                detail: Some(body.to_string()),
+                url: str_of(r, "/url").map(str::to_string),
+                handle: None,
+            });
         }
-        problems.push(FixProblem {
-            kind: FixKind::Thread,
-            id: format!("review:{id}"),
-            title: format!(
-                "Changes requested by {}",
-                str_of(r, "/author/login").unwrap_or("a reviewer")
-            ),
-            detail: Some(body.to_string()),
-            url: str_of(r, "/url").map(str::to_string),
-            handle: None,
-        });
     }
 
     FixReport {
@@ -268,6 +296,33 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("dana: Off by one?")
+        );
+    }
+
+    #[test]
+    fn watches_conversation_and_review_comments_without_echoing_our_replies() {
+        let pr = json!({
+            "comments": { "nodes": [
+                {"databaseId": 1, "author": {"login":"dana"}, "body":"Check the timeout", "createdAt":"2026-12-16T00:00:00Z", "url":"pr#1"},
+                {"databaseId": 2, "author": {"login":"me"}, "body":"Pushed", "createdAt":"2026-12-16T00:01:00Z"},
+                {"databaseId": 3, "author": {"login":"dana"}, "body":" ", "createdAt":"2026-12-16T00:02:00Z"}
+            ] },
+            "reviews": { "nodes": [
+                {"databaseId": 1, "state":"COMMENTED","author":{"login":"pat"}, "body":"Missing test", "submittedAt":"2026-12-16T00:01:00Z"}
+            ] },
+            "reviewThreads": { "nodes": [
+                {"id":"T1","isResolved":false,"comments":{"nodes":[{"databaseId":4,"author":{"login":"me"},"body":"Done"}]}}
+            ] }
+        });
+        let r = report("o/r", 5, Some("me"), &pr);
+        assert_eq!(r.problems.len(), 2);
+        assert_eq!(r.problems[0].id, "review:1");
+        assert_eq!(r.problems[1].id, "comment:1");
+        assert_eq!(r.problems[1].url.as_deref(), Some("pr#1"));
+        assert!(
+            r.problems
+                .iter()
+                .all(|p| p.kind == FixKind::Comment && p.posted_at.is_some())
         );
     }
 

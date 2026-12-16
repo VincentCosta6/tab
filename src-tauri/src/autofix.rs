@@ -21,8 +21,7 @@ pub async fn autofix_list(state: State<'_, AppState>, item_id: String) -> CmdRes
     state.store.autofix_for_item(&item_id).map_err(err)
 }
 
-/// Turns autofix on or off for one link, and remembers the choice for new
-/// PRs ([`adopt`]). On looks right away.
+/// An explicit choice only affects this watch, never the default for future PRs.
 #[tauri::command]
 pub async fn autofix_set(
     state: State<'_, AppState>,
@@ -34,46 +33,27 @@ pub async fn autofix_set(
         .store
         .autofix_enable(&item_id, &url, on, Utc::now())
         .map_err(err)?;
-    remember(&state, on).await.map_err(err)?;
     if on {
         look_now(&state.core, &item_id, &url).await;
     }
     state.store.autofix_for_item(&item_id).map_err(err)
 }
 
-/// Keeps the person's last autofix choice as the default for new PRs.
-async fn remember(core: &Core, on: bool) -> anyhow::Result<()> {
-    let mut current = core.config.lock().await;
-    if current.agent.autofix == on {
-        return Ok(());
-    }
-    let mut next = current.clone();
-    next.agent.autofix = on;
-    next.save(&core.config_path)?;
-    *current = next;
-    Ok(())
-}
-
-/// Turns autofix on for links the person hasn't chosen for yet, when their
-/// last choice was on, and looks at each right away. A link turned off or
-/// dismissed keeps its row, so it's left alone.
+/// Only adopt new Context links when the preference in General is on.
+/// Explicit choices, including off or dismissed, always win.
 pub async fn adopt(core: Arc<Core>, statuses: HashMap<String, Vec<ContextStatus>>) {
     if !core.config.lock().await.agent.autofix {
         return;
     }
     for (item_id, list) in statuses {
         for url in list.into_iter().filter(|s| s.autofix).filter_map(|s| s.url) {
-            match core.store.autofix_get(&item_id, &url) {
-                Ok(None) => {}
-                Ok(Some(_)) => continue,
+            match core.store.autofix_adopt(&item_id, &url, Utc::now()) {
+                Ok(true) => {}
+                Ok(false) => continue,
                 Err(e) => {
-                    tracing::warn!(item = %item_id, %url, error = %e, "autofix: reading a link failed");
+                    tracing::warn!(item = %item_id, %url, error = %e, "autofix: turning on failed");
                     continue;
                 }
-            }
-            if let Err(e) = core.store.autofix_enable(&item_id, &url, true, Utc::now()) {
-                tracing::warn!(item = %item_id, %url, error = %e, "autofix: turning on failed");
-                continue;
             }
             look_now(&core, &item_id, &url).await;
         }
@@ -151,6 +131,11 @@ async fn look(core: &Core, w: &Watch) -> anyhow::Result<()> {
             None => return Ok(()),
         }
     };
+    // The request may have been in flight while the user stopped this
+    // watch, restarted it, or another poll already handled the same events.
+    if core.store.autofix_get(&w.item_id, &w.url)?.as_ref() != Some(w) {
+        return Ok(());
+    }
     let report = match report {
         Ok(r) => r,
         Err(e) => {
@@ -161,7 +146,10 @@ async fn look(core: &Core, w: &Watch) -> anyhow::Result<()> {
             return core.store.autofix_checked(&next);
         }
     };
-    let idle = session.as_ref().is_none_or(|s| !core.hub.is_running(&s.id));
+    let session = core.store.session_for_item(&w.item_id)?;
+    let idle = session
+        .as_ref()
+        .is_none_or(|s| core.hub.runs_here(s) && !core.hub.is_running(&s.id));
     let (mut next, message) = autofix::step(w, report.as_ref(), idle, now);
     if let Some(handoff) = message {
         let mut meta = serde_json::Map::new();

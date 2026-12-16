@@ -64,6 +64,14 @@ pub struct BrowserConfig {
     pub agent_critic_off: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatView {
+    #[default]
+    Results,
+    Transcript,
+}
+
 /// Which coding agent tab drives, and how.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentConfig {
@@ -102,6 +110,11 @@ pub struct AgentConfig {
     pub effort: String,
     #[serde(default)]
     pub budget: BudgetConfig,
+    /// Default presentation of agent turns. The transcript stays intact.
+    #[serde(default)]
+    pub chat_view: ChatView,
+    #[serde(default = "default_true")]
+    pub brief_replies: bool,
     /// Offer a likely next reply after each turn (Tab fills it, Enter sends).
     #[serde(default = "default_true")]
     pub suggest_replies: bool,
@@ -126,8 +139,7 @@ pub struct AgentConfig {
     /// the chats match (see `agents::acp`).
     #[serde(default)]
     pub acp: Vec<String>,
-    /// Turn autofix on for each new PR in a task's Context. The last choice
-    /// made in a chat's PR bar.
+    /// Automatically watch new PRs in task Context, independent of individual watches.
     #[serde(default)]
     pub autofix: bool,
 }
@@ -287,6 +299,8 @@ impl Default for AgentConfig {
             permission_mode: default_permission_mode(),
             effort: String::new(),
             budget: BudgetConfig::default(),
+            chat_view: ChatView::default(),
+            brief_replies: true,
             suggest_replies: true,
             workflow_ideas: true,
             titler: TitlerConfig::default(),

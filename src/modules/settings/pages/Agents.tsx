@@ -36,7 +36,7 @@ export function AgentsPage() {
   const setTitler = (patch: Partial<typeof titler>) => set((c) => void (c.agent.titler = { ...titler, ...patch }));
   return (
     <>
-      <Section title="Agents" description="The coding agents tab runs for chats. Set up each one you have a subscription for: every chat picks its agent and model from the model menu, and new chats start on the default. Tool approvals come to you in the chat; nothing runs with permissions bypassed." actions={<Button size="sm" onClick={openOnboarding}>Run setup again</Button>}>
+      <Section title="New chats" description="Choose a default agent. You can switch agents before a chat starts." actions={<Button size="sm" onClick={openOnboarding}>Run setup again</Button>}>
         <Card>
           <FormRow label="Default for new chats" help="Any chat can switch to another agent before it starts.">
             <select className="select" value={draft.agent.kind ?? ""} onChange={(e) => set((c) => void ((c.agent.kind = (e.target.value || null) as typeof c.agent.kind), (c.agent.model = c.agent.kind ? c.agent.models?.[c.agent.kind] ?? null : null)))}>
@@ -84,14 +84,6 @@ export function AgentsPage() {
               />
               {titlerRules.data && <p className="titler-defaults"><strong>Built in:</strong> {titlerRules.data}</p>}
             </div>
-          </FormRow>
-        </Card>
-      </Section>
-
-      <Section title="Workflow ideas" description="When you mark a chat task done, a small model (the chat titles model) asks whether it could have been a workflow, looking at your other finished tasks and the workflows you have. A fit shows on the task and in Workflows, ready to hand to the builder. Nothing is built or turned on without you.">
-        <Card>
-          <FormRow label="Enabled">
-            <Toggle label="Suggest workflows from finished tasks" checked={draft.agent.workflow_ideas !== false} onChange={(v) => set((c) => void (c.agent.workflow_ideas = v))} />
           </FormRow>
         </Card>
       </Section>
